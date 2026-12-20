@@ -84,6 +84,27 @@ tag ref never changes, which is why a pinned URL (`/v1.6.1/install.sh`) is the
 right form for reproducible installs; release assets 404 after a `--clobber`
 re-upload, so do not depend on them for the installer.
 
+**A second run stalls with `app busy?`.** Obsidian is one app instance: a
+fixture probe, a vault create, or a second suite run holds it, and the waiting
+call times out (`obsidian eval did not answer within 60s (app busy?)`) or reads
+a modal the other run opened. Serialise every run, including throwaway ones, and
+clear their vaults before starting the real suite.
+
+**A prompt under `script` looks like it works.** `script -q /dev/null cmd` gives
+the child a pty but does not pass piped stdin to its `read`: the child echoes the
+typed line, `read` times out, and the code takes its no-answer path. A run that
+"passed" that way proved nothing about the yes branch. Drive an interactive
+branch through a real pty (start it in a pty session, then write the answer), or
+test the decision function separately and say which you did.
+
+**The selftest is green locally and red on the runner.** Something in it reads
+state that only a developer machine has — `obsidian.json`, a vault root under
+`$HOME`, an installed Obsidian. `HOME=/tmp/empty-home node
+scripts/selftest.mjs --deps <node_modules>` reproduces the runner; fix the tool
+so a machine that never launched Obsidian still completes, rather than skipping
+the case. Cleanup (`destroy`) is the usual offender: nothing is registered
+there, so nothing needs deregistering, and the directory can still go.
+
 ## Isolation, not restoration
 
 The harness has no restore path on purpose: it never writes into a vault it did

@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.6.2
+version: 1.6.3
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -231,10 +231,14 @@ your back.
 
 **A test vault is a bench, not scratch space.** A persistent vault survives
 every run until someone removes it on purpose: `--destroy-vault` passes that
-instruction to the runner, `odh-vault destroy` does it directly. If the vault is
-missing when a run starts — deleted outside a run, or never built — the runner
-stops, prints the vault's path and the command that would build it, and waits for
-`--create`. It does not rebuild a bench behind the developer's back.
+instruction to the runner, `odh-vault destroy` does it directly. When the vault
+is missing at the start of a run — deleted outside a run, or never built — the
+runner states the fact, prints the exact `create` command, and asks
+`Build a new test vault now? [y/N]` when a terminal is attached. The default is
+No: an empty line, a timeout or any other word leaves the bench unbuilt and the
+run fails. `--create` answers yes for one run, `ODH_YES=1` for scripts; a
+headless run with neither never builds. Name the refusal in the message — "not
+rebuilt without your say-so" — so nobody mistakes it for a broken harness.
 
 **Guide the setup before automating it.** Restricted mode is one toggle in
 Obsidian's settings. When a terminal is attached, the run says where the toggle
@@ -326,6 +330,16 @@ wrong, and monthly otherwise. For one specific session, use the
 
 ## Pitfalls
 
+- **One Obsidian, one run at a time.** The app is a single instance, so two e2e
+  runs overlap in it and the second stalls: `obsidian eval did not answer within
+  60s (app busy?)`, or a check that reads a modal another run opened. An ad-hoc
+  probe in a throwaway fixture counts as a run — finish it and clean up its vault
+  before starting the repo's suite, or you will debug a phantom regression.
+- **An interactive branch needs a real pty to be tested.** `script -q /dev/null cmd`
+  gives the child a pty but does not deliver piped stdin to its `read`: the run
+  echoes the line, the read times out, and the code takes its no-answer path. A
+  prompt that "passed" that way proved nothing. Start the run in a pty session and
+  write the answer to it, or test the decision separately and say which you did.
 - The Obsidian CLI **exits 0 even on failure** — inspect output, treat
   `^\s*Error:` as failure.
 - A build script that watches never returns: `esbuild.context()` plus
