@@ -1,0 +1,341 @@
+---
+name: obsidian-dev-harness
+version: 1.6.0
+author: Johann Richard
+license: MIT
+description: Use when setting up or upgrading an Obsidian test harness.
+metadata:
+  hermes:
+    tags: [obsidian, testing, tdd, e2e, ci, harness]
+    related_skills: [test-driven-development, webapp-testing, session-history-forensics]
+---
+
+# Obsidian Dev Harness
+
+Give an existing Obsidian plugin repo a two-layer test harness that AI-assisted
+work can be trusted against: headless unit tests, live-app e2e against a
+disposable vault, a CI gate that refuses untested source changes, and a TDD
+policy in `AGENTS.md`. Works on a repo with no tests and on a repo that already
+has a harness (it upgrades only what it owns).
+
+## When to use
+
+- "Set up tests for this plugin" / "this repo has no test harness".
+- "Make the tests trustworthy for agent-written code".
+- A plugin repo where `main.js` is built but nothing is verified, or where e2e
+  runs against a shared sandbox vault cluttered with other plugins.
+- Before a wave of AI-assisted contributions, so the gate exists first.
+
+## Procedure
+
+Run from the plugin repo root. Scripts live in this skill's `scripts/`; resolve
+`<skill>` as the directory containing this file.
+
+### 1. Audit (never write on the first pass)
+
+```bash
+node <skill>/scripts/harness.mjs audit          # human summary, exit 1 on gaps
+node <skill>/scripts/harness.mjs audit --json   # machine-readable
+```
+
+`audit` reports required and optional pieces, the detected build script and
+artifact directory, the plugin id, the unit-test count, and whether the harness
+is `init` (absent), `upgrade` (outdated), or `current`. Show the user the gaps
+before touching anything.
+
+### 2. Plan, then apply
+
+```bash
+node <skill>/scripts/harness.mjs init              # dry run: lists every action
+node <skill>/scripts/harness.mjs init --apply      # write
+node <skill>/scripts/harness.mjs upgrade --apply   # refresh managed files
+```
+
+- `init` and `upgrade` are the same idempotent engine. A second `--apply`
+  performs zero writes and prints "nothing to do".
+- Files the harness owns carry an `@odh:template <path> v<n>` header and are
+  replaced only when the shipped version is newer; the old copy is kept as
+  `<file>.odh-bak`.
+- The harness **never** overwrites files it does not own: an extended
+  `tests/mocks/obsidian.ts`, a hand-written test, or an e2e runner without a
+  header is reported as "present but not harness-managed". Pass `--force` only
+  when the user explicitly wants the shipped version instead.
+- A repo that already has a harness is not empty. Expect "present but not
+  harness-managed" on mature projects, where the local harness usually has
+  **more** checks than these templates (extra e2e assertions, a stricter gate).
+  Replacing it with the shipped versions is a downgrade: report the differences,
+  leave the files alone, and standardise only on request.
+- To standardise a repo that already has its own e2e runner, **port before you
+  swap**: move its assertions into `tests/e2e/checks/*.mjs` first, check the
+  count and the names against the old suite, and only then install the shipped
+  runner. A runner swap without the port throws away the only assertions the
+  repo had. Method: `references/migrating-e2e.md`.
+- Upgrading a repo past the version it vendored means running **this skill's**
+  `harness.mjs`. `npm run harness:upgrade` inside the repo executes the repo's own
+  copy, which is the old version, so new templates never land.
+- `AGENTS.md` is edited only inside `<!-- odh:begin testing vN -->` …
+  `<!-- odh:end testing -->`. Everything outside the markers is preserved.
+- CI is installed only when `.github/workflows/` exists, or with `--with-ci`.
+
+### 2b. Local mode: when the repo must stay clean
+
+```bash
+node <skill>/scripts/harness.mjs local            # installs outside the repo
+node <skill>/scripts/harness.mjs promote --workspace <ws>   # move it in later
+```
+
+Use it when the project has not agreed to test scaffolding, when you are working
+on a clone you do not own, or when a PR should contain only the feature. Nothing
+is written into the repository — the harness lives under
+`…/Application Support/obsidian-dev-harness/workspaces/<plugin-id>/` and tests
+import the plugin through `@plugin/*`. Details: `references/local-mode.md`.
+
+### 3. Verify for real
+
+```bash
+npm run test:unit                          # must be green, no skipped tests
+npm run test:e2e                           # live Obsidian, disposable vault
+node <skill>/scripts/harness.mjs verify --e2e
+```
+
+Report the actual output. A harness that has never run is present, not
+installed. When `test:e2e` stalls, re-run with `ODH_TRACE=1`: the
+trace prints every CLI call with its duration and names the step that wedged.
+
+A run that hangs on its first live attempt is usually the app, not the harness:
+`obsidian vaults` returning empty while the process runs means a modal is
+waiting for a click, and no CLI call will answer until someone dismisses it.
+Ask the user to clear it or restart Obsidian; do not retry the suite or raise
+timeouts.
+
+### 4. Hand over the policy
+
+Point the user at the `## Testing` section now in `AGENTS.md` and at
+`CONTRIBUTING.md`. Explain the one rule that matters: the failing test is
+written (and reviewed) before the implementation.
+
+## What gets installed
+
+| Path | Kind | Purpose |
+|---|---|---|
+| `scripts/run-unit-tests.mjs` | managed | esbuild + `node:test`, `obsidian` aliased to the mock |
+| `tests/mocks/obsidian.ts` | create-once | `requestUrl`, `Notice`, `normalizePath`, `Platform` real; rest bare stubs |
+| `tests/unit/harness.test.ts` | create-once | the first green: proves the layer works |
+| `tests/e2e/run-obsidian-cli.mjs` | managed | live app: build, install, reload, DOM/persistence checks |
+| `scripts/odh-vault.mjs` | managed | disposable vaults for e2e (see below) |
+| `scripts/check-pr-tests.mjs` | managed | fails source changes without tests |
+| `.github/workflows/pr-tests.yml` | managed, opt-in | unit suite + the gate on every PR |
+| `AGENTS.md` block | managed block | TDD policy and harness commands |
+| `.obsidian-dev-harness.json` | state | plugin id, build script, vault, CI prefixes |
+
+The harness installs no test framework and adds no dependency: it uses
+Node's runner and the `esbuild` the plugin already has.
+
+## Vault lifecycle: test vaults only, never yours
+
+**Hard rule: the harness never writes into a vault it did not create.** No
+backup-and-restore of your real vault, no "just this once" mode — a tool cannot
+honestly promise to restore a directory while the app writes to it.
+
+| `e2e.vaultMode` | What happens | Use for |
+|---|---|---|
+| `persistent` (default) | vault kept; content and `data.json` accumulate | plugins whose behaviour needs real, growing content (indexes, caches, mirrors) — and any vault a developer treats as a test bench |
+| `ephemeral` (opt-in) | fresh vault per run, deleted afterwards | logic you want proven from zero each time, in a repo that wants no local state |
+
+Test vaults live **outside the repo**, in a directory that exists to be deleted:
+
+| OS | Root |
+|---|---|
+| macOS | `~/Library/Application Support/obsidian-dev-harness/vaults` |
+| Windows | `%LOCALAPPDATA%\obsidian-dev-harness\vaults` |
+| Linux | `$XDG_STATE_HOME/obsidian-dev-harness/vaults` |
+
+Override with `ODH_VAULT_ROOT` or `--vault-root` (tests do; so can CI).
+
+**The real-vs-test decision is deterministic:** a vault is a test vault only if
+its resolved path is inside that root **and** it carries
+`.obsidian/odh-test-vault.json`, written by `create`. The harness treats anything else as
+real and refuses it, including a lookalike directory dropped under the root. There
+is no `--force` for this check. Registry entries pointing outside the root are
+never read for mutation and never deregistered.
+
+`--reset content|config|all` re-baselines a persistent vault (notes out /
+settings in / both, and `all` deregisters and deletes).
+
+**Seed content so the vault looks like the Sandbox.** `e2e.seed` copies the
+*notes and attachments* of another vault — read-only, never its `.obsidian`, so
+plugins, themes, workspace and caches stay behind:
+
+```jsonc
+{ "e2e": {
+  "vaultMode": "persistent",
+  "seed": "sandbox",                                  // or a committed dir
+  "resetVault": "content"                             // never | content | config | all
+} }
+```
+
+`"sandbox"` reads the vault named Obsidian Sandbox (it is never written to); a
+directory such as `tests/e2e/vault-seed/` is better for determinism. Seeding
+happens only into an empty vault, so a persistent vault is never re-seeded behind
+your back.
+
+**A test vault is a bench, not scratch space.** A persistent vault survives
+every run until someone removes it on purpose: `--destroy-vault` passes that
+instruction to the runner, `odh-vault destroy` does it directly. If the vault is
+missing when a run starts — deleted outside a run, or never built — the runner
+stops, prints the vault's path and the command that would build it, and waits for
+`--create`. It does not rebuild a bench behind the developer's back.
+
+**Guide the setup before automating it.** Restricted mode is one toggle in
+Obsidian's settings. When a terminal is attached, the run says where the toggle
+is, offers to wait, and flips it itself only if nobody answers or the run has no
+one to ask. Naming the setting costs one line; changing it silently leaves the
+developer wondering why plugins now load.
+
+```bash
+node scripts/odh-vault.mjs create  --name odh-e2e-myplugin --plugin my-plugin --artifact build \
+                                   --seed sandbox --reuse --reset content
+node scripts/odh-vault.mjs open    --name odh-e2e-myplugin
+node scripts/odh-vault.mjs reset   --name odh-e2e-myplugin --content
+node scripts/odh-vault.mjs destroy --name odh-e2e-myplugin --restore-previous
+```
+
+Trade-offs, registry mechanics and platform notes: `references/pristine-vaults.md`.
+
+
+## Hard rules
+
+- **Read before writing.** Detect the build script, artifact dir and plugin id;
+  never assume `build/main.js`.
+- **Test vaults only.** Never write into a vault the harness did not create: no
+  `existing` mode, no backup-and-restore of somebody's real vault. Managed vaults
+  live under the harness root and carry `.obsidian/odh-test-vault.json`; anything
+  else is refused, with no override.
+- **Never edit a managed file by hand.** Add e2e assertions in
+  `tests/e2e/checks/*.mjs`; add unit tests in `tests/unit/`.
+- **No false greens.** A test file that registers no tests, a bundle that fails,
+  or a suite that cannot start must exit non-zero. If you skip a check, say so.
+- **Secrets stay out.** Fixtures use dummy tokens; never read or write real
+  Obsidian SecretStorage values.
+- **Write like Strunk.** Every generated file is prose somebody reads: the
+  `AGENTS.md` block, `CONTRIBUTING.md`, gate and runner messages, your PR
+  comment. Active voice, positive form, no needless words, concrete nouns
+  (`references/writing.md`, rules from
+  `elements-of-style:writing-clearly-and-concisely`). A failure message states
+  what broke and what to do; it never apologises and never says "something went
+  wrong". The managed block carries the same rule into every repo, with the
+  source named — `obra/the-elements-of-style`, skill
+  `skills/writing-clearly-and-concisely`, Strunk 1918 — and a vendoring command
+  for agents whose repo has no skill loader.
+- **Announce the vault switch before `test:e2e`.** Obsidian is a single app
+  instance, so a managed-vault run moves the user's window to a throwaway vault
+  and back. Say so first; never start one while they are working in a vault.
+- **Get the scripts reviewed before shipping them into a repo.** Templates are
+  copied into every repo that runs `init`, so a defect ships permanently: hand
+  the harness to a second, stronger model for a defect pass, then re-run the
+  selftest before declaring it done.
+
+## Working with subagents
+
+A harness engagement is mostly mechanical, with a few decisions that matter.
+Route by what the task needs — full table and brief template in
+`references/subagent-routing.md`:
+
+| Work | Route |
+|---|---|
+| lookups, reading many files, "where does X live" | `scout`, or inline |
+| digesting a forensics dump, structuring CLI output | `scribe` |
+| "these two rules contradict — which holds?" | `analyst` |
+| editing templates, making a suite pass | `coding`, and it must run the suite |
+| the PR comment, the user-facing summary | `editor` |
+
+Start cheap and escalate **on failure, not on doubt**. Every brief carries paths,
+the constraint, the definition of done and the return shape. A child's summary is
+a claim until you verify it yourself, and never ask the route that produced a
+claim to verify it.
+
+## Keeping the skill current
+
+Learnings live in past sessions, not in this file. Sweep them deliberately —
+never on a timer:
+
+```bash
+node scripts/forensics.mjs            # new Obsidian work since the last sweep
+node scripts/forensics.mjs --days 90  # wider window
+```
+
+It reads the Hermes message store and the Copilot session store **read-only**,
+writes a Markdown digest of failure signals and the user's own constraints, and
+advances a watermark. You then re-check each candidate and either write a rule,
+change a template (bump its `v<n>` header, add a selftest case), or reject it with
+a reason. Procedure and cadence: `references/forensics.md`.
+
+Run it before touching a template, after any engagement where something went
+wrong, and monthly otherwise. For one specific session, use the
+`session-history-forensics` skill — this is the sweep, that is the microscope.
+
+## Pitfalls
+
+- The Obsidian CLI **exits 0 even on failure** — inspect output, treat
+  `^\s*Error:` as failure.
+- A build script that watches never returns: `esbuild.context()` plus
+  `context.watch()` blocks the runner forever. Prefer a one-shot script
+  (`build:beta`, `build:main`), and detect by preference order rather than by
+  which script looks newest.
+- `spawnSync` timeout does **not** end a wedged child: it sends `SIGTERM`, which
+  the Obsidian CLI ignores while the app is busy, so the call blocks forever.
+  Pass `killSignal: "SIGKILL"` on every call into the app or the vault script.
+- A new vault needs two app-level steps before any plugin runs: `obsidian
+  restart` (the registry is read only at launch; without it the URI open raises
+  a "Vault not found" modal that blocks every later call) and restricted mode
+  off (a fresh vault ignores `community-plugins.json`).
+- `dev:console` only captures after `dev:debug on`, and attaching the debugger
+  has been observed to freeze the renderer: the call never returns and every
+  later CLI call blocks. Probe capture before relying on it, and when it is
+  unavailable mark the console checks **skipped**, never passed.
+- Console lines arrive as `14:25:39 [ERROR] …`; searching for `Error:` silently
+  passes everything. Parse `[LEVEL]` and filter.
+- `dev:console level=debug` returns the entire debug buffer and can stall the
+  runner or overflow its output buffer. Keep `dev:debug on` capturing in the
+  background, assert on `level=error` and `level=warn`, allowlist only the
+  fixture's known errors, and fail on BRAT warnings without failing on another
+  plugin's warnings.
+- `ODH_TRACE=1` prints every CLI call and its duration. When a run stalls, that
+  trace names the step — reach for it before re-running with more patience.
+- `eval` prints `=> <value>`; a missing marker means the eval failed.
+- Settings tabs and APIs register asynchronously — poll, never fixed-sleep.
+- A plugin dir symlinked to `build/` must be resolved with `realpath` before
+  copy/restore, and files written by read-then-write to keep hardlinks.
+- esbuild drops unused TS imports, so a "test" file with no `node:test` import
+  bundles to nothing and `node --test` calls that file a pass.
+
+More: `references/troubleshooting.md`.
+
+## References
+
+- `references/pristine-vaults.md` — why the Sandbox is dirty; the isolation rules
+  (safe root, marker, no `existing` mode); registry/URI mechanics.
+- `references/architecture.md` — what belongs in which layer, with the decision
+  table and the cost of getting it wrong.
+- `references/e2e-cli-cookbook.md` — CLI behaviours and assertion recipes.
+- `references/troubleshooting.md` — observed failures and their fixes.
+- `references/local-mode.md` — install the harness outside the repo, promote it
+  later; `@plugin/*` imports; what local mode deliberately does not do.
+- `references/forensics.md` — how to harvest new learnings, and the cadence.
+- `references/migrating-e2e.md` — move a hand-written sandbox suite onto the
+  harness runner: which checks are portable, the `ctx` mapping, the vault order.
+- `references/writing.md` — house style for generated files, messages and PR
+  notes; the Strunk rules applied to this project.
+- `references/subagent-routing.md` — route, brief and verify delegated work.
+- `references/skill-eval.md` — how this skill tests and upgrades itself.
+- `references/provenance.md` — what is verified, what is inferred, where from.
+
+## Verifying this skill
+
+```bash
+node <skill>/scripts/selftest.mjs                  # structure, upgrade, gate
+node <skill>/scripts/selftest.mjs --deps <node_modules>   # also executes the runner
+```
+
+`--deps` points at any `node_modules` containing `esbuild`; without it the
+selftest reports the execution cases as skipped, never as passed.

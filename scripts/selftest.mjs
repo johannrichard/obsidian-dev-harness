@@ -1,0 +1,820 @@
+#!/usr/bin/env node
+/**
+ * selftest.mjs — the harness tests itself.
+ *
+ * A skill that installs a test harness must be testable in the same way it
+ * preaches: fixtures, real execution, no false greens. This script builds
+ * throwaway plugin repos, runs `harness.mjs` against them, and asserts both the
+ * files produced and the behaviour of the generated harness.
+ *
+ *   node scripts/selftest.mjs                 structure + upgrade + gate checks
+ *   node scripts/selftest.mjs --deps <dir>     also EXECUTE the generated unit
+ *                                             runner (needs a node_modules with
+ *                                             esbuild; pass one to make it real)
+ *   node scripts/selftest.mjs --keep           keep the fixture directory
+ *
+ * Exit codes: 0 all passed, 1 a test failed, 2 the selftest could not run.
+ * Checks that cannot run are reported as SKIP and never counted as a pass.
+ */
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SKILL_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const HARNESS = path.join(SKILL_DIR, "scripts", "harness.mjs");
+
+const argv = process.argv.slice(2);
+const KEEP = argv.includes("--keep");
+const depsIndex = argv.indexOf("--deps");
+const DEPS = depsIndex >= 0 ? path.resolve(argv[depsIndex + 1]) : null;
+
+const results = [];
+let currentGroup = "";
+
+function group(name) {
+	currentGroup = name;
+	console.log(`\n${name}`);
+}
+
+async function test(name, fn) {
+	const label = currentGroup ? `${currentGroup} › ${name}` : name;
+	try {
+		await fn();
+		results.push({ label, status: "pass" });
+		console.log(`  \u2713 ${name}`);
+	} catch (error) {
+		results.push({ label, status: "fail", error });
+		console.log(`  \u2717 ${name}\n      ${String(error.message).split("\n").join("\n      ")}`);
+	}
+}
+
+function skip(name, why) {
+	results.push({ label: `${currentGroup} › ${name}`, status: "skip" });
+	console.log(`  \u2013 ${name} (skip: ${why})`);
+}
+
+function assert(condition, message) {
+	if (!condition) throw new Error(message);
+}
+
+function equal(actual, expected, message) {
+	if (actual !== expected) throw new Error(`${message}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+}
+
+function run(args, { cwd, env = {} } = {}) {
+	const result = spawnSync(process.execPath, [HARNESS, ...args], {
+		cwd,
+		encoding: "utf8",
+		env: { ...process.env, ...env },
+	});
+	return { code: result.status, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+}
+
+function runJson(args, options) {
+	const out = run([...args, "--json"], options);
+	let json = null;
+	try {
+		json = JSON.parse(out.stdout);
+	} catch {
+		throw new Error(`expected JSON from "harness ${args.join(" ")}"\n--- stdout ---\n${out.stdout}\n--- stderr ---\n${out.stderr}`);
+	}
+	return { ...out, json };
+}
+
+const exists = (p) => stat(p).then(() => true, () => false);
+
+// --- fixtures -------------------------------------------------------------
+
+const MANIFEST = {
+	id: "sample-plugin",
+	name: "Sample Plugin",
+	version: "1.2.3",
+	minAppVersion: "1.5.0",
+	description: "Fixture plugin for the harness selftest.",
+	author: "selftest",
+	isDesktopOnly: false,
+};
+
+const MAIN_TS = `import { App, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
+
+export default class SamplePlugin extends Plugin {
+	async onload() {
+		this.addCommand({ id: "open", name: "Open sample modal", callback: () => new Notice("hello") });
+		this.addSettingTab(new SampleSettingsTab(this.app, this));
+	}
+}
+
+class SampleSettingsTab extends PluginSettingTab {
+	display() {
+		new Setting(this.containerEl).setName("Sample").setDesc("Fixture setting");
+	}
+}
+`;
+
+async function makeRepo(kind, baseDir) {
+	const dir = path.join(baseDir, kind);
+	await mkdir(path.join(dir, "src"), { recursive: true });
+	await writeFile(path.join(dir, "manifest.json"), JSON.stringify(MANIFEST, null, 2) + "\n");
+	await writeFile(path.join(dir, "versions.json"), JSON.stringify({ "1.2.3": "1.5.0" }, null, 2) + "\n");
+	await writeFile(path.join(dir, "src", "main.ts"), MAIN_TS);
+	const pkg = {
+		name: "sample-plugin",
+		version: "0.0.0",
+		main: "main.js",
+		scripts: { build: "node esbuild.config.mjs", "build:dev": "node esbuild.config.mjs dev" },
+		devDependencies: { esbuild: "^0.28.1", obsidian: "1.11.4", typescript: "^5.9.2" },
+	};
+	await writeFile(path.join(dir, "package.json"), JSON.stringify(pkg, null, 2) + "\n");
+	await writeFile(
+		path.join(dir, "esbuild.config.mjs"),
+		"// fixture bundler\nexport const outfile = \"build/main.js\";\n",
+	);
+	if (kind === "partial") {
+		// An older managed runner, plus a hand-written AGENTS.md, plus a mock the
+		// developer has already extended: all three must survive an upgrade.
+		await mkdir(path.join(dir, "scripts"), { recursive: true });
+		await mkdir(path.join(dir, "tests", "unit"), { recursive: true });
+		await mkdir(path.join(dir, "tests", "mocks"), { recursive: true });
+		await writeFile(
+			path.join(dir, "scripts", "run-unit-tests.mjs"),
+			"// @odh:template scripts/run-unit-tests.mjs v0\n// old runner from a previous harness version\nprocess.exit(0);\n",
+		);
+		await writeFile(
+			path.join(dir, "tests", "mocks", "obsidian.ts"),
+			"// local mock, extended by the developer\nexport const custom = true;\n",
+		);
+		await writeFile(path.join(dir, "tests", "unit", "existing.test.ts"), "// existing test\nexport {};\n");
+		await writeFile(
+			path.join(dir, "AGENTS.md"),
+			"# Agent guidelines\n\nCustom repo-specific rules live here.\n\n## Build\n\nRun `npm run build`.\n",
+		);
+	}
+	return dir;
+}
+
+async function linkDeps(repo) {
+	if (!DEPS) return false;
+	const target = path.join(repo, "node_modules");
+	await rm(target, { recursive: true, force: true });
+	const hasEsbuild = await stat(path.join(DEPS, "esbuild")).then(
+		() => true,
+		() => false,
+	);
+	if (!hasEsbuild) return false;
+	// Symlink the tree: Node resolves through it, so the generated runner finds
+	// a real esbuild without any install and without copying 600 packages.
+	const { symlink } = await import("node:fs/promises");
+	await symlink(DEPS, target, "dir").catch(() => {});
+	return true;
+}
+
+// --- checks ---------------------------------------------------------------
+
+const workdir = await mkdtemp(path.join(os.tmpdir(), `odh-selftest-${process.pid}-`));
+
+try {
+	const bare = await makeRepo("bare", workdir);
+	const partial = await makeRepo("partial", workdir);
+
+	group("detect");
+
+	await test("recognises an Obsidian plugin", async () => {
+		const { json } = runJson(["detect"], { cwd: bare });
+		equal(json.isPlugin, true, "isPlugin");
+		equal(json.plugin.id, "sample-plugin", "plugin id");
+		equal(json.build.artifactDir, "build", "artifact dir from esbuild config");
+		equal(json.build.script, "build", "prefers the one-shot build over the watch build");
+	});
+
+	await test("reports an absent harness as mode=init", async () => {
+		const { json } = runJson(["detect"], { cwd: bare });
+		equal(json.harness.present, false, "harness.present");
+		equal(json.harness.mode, "init", "mode");
+	});
+
+	await test("refuses to treat a non-plugin directory as a plugin", async () => {
+		const empty = path.join(workdir, "empty");
+		await mkdir(empty, { recursive: true });
+		const { json } = runJson(["detect"], { cwd: empty });
+		equal(json.isPlugin, false, "isPlugin");
+		const audit = run(["audit"], { cwd: empty });
+		equal(audit.code, 1, "audit exit code on a non-plugin");
+	});
+
+	group("audit");
+
+	await test("fails with named gaps on a bare plugin", async () => {
+		const out = runJson(["audit"], { cwd: bare });
+		equal(out.code, 1, "audit exit code");
+		assert(out.json.gaps.includes("unit runner"), `gaps: ${out.json.gaps.join(", ")}`);
+		assert(out.json.gaps.includes("obsidian mock"), "mock gap reported");
+		assert(out.json.gaps.includes("AGENTS.md testing policy"), "agents gap reported");
+		assert(out.json.warnings.includes("e2e runner"), "e2e reported as optional gap");
+	});
+
+	group("init");
+
+	await test("dry run writes nothing", async () => {
+		const out = run(["init"], { cwd: bare });
+		equal(out.code, 0, "dry-run exit code");
+		assert(out.stdout.includes("dry run"), "dry-run notice printed");
+		assert(!(await exists(path.join(bare, "scripts", "run-unit-tests.mjs"))), "runner must not be written on a dry run");
+		assert(!(await exists(path.join(bare, ".obsidian-dev-harness.json"))), "state file must not be written on a dry run");
+	});
+
+	await test("apply installs every piece", async () => {
+		const out = run(["init", "--apply"], { cwd: bare });
+		equal(out.code, 0, `init --apply exit code\n${out.stdout}\n${out.stderr}`);
+		for (const file of [
+			"scripts/run-unit-tests.mjs",
+			"tests/mocks/obsidian.ts",
+			"tests/unit/harness.test.ts",
+			"tests/e2e/run-obsidian-cli.mjs",
+			"scripts/check-pr-tests.mjs",
+			".obsidian-dev-harness.json",
+			"AGENTS.md",
+			"CONTRIBUTING.md",
+		]) {
+			assert(await exists(path.join(bare, file)), `missing ${file}`);
+		}
+	});
+
+	await test("wires package.json scripts without touching existing ones", async () => {
+		const pkg = JSON.parse(await readFile(path.join(bare, "package.json"), "utf8"));
+		equal(pkg.scripts["test:unit"], "node scripts/run-unit-tests.mjs", "test:unit");
+		equal(pkg.scripts.test, "npm run test:unit", "test");
+		equal(pkg.scripts["test:e2e"], "node tests/e2e/run-obsidian-cli.mjs", "test:e2e");
+		equal(pkg.scripts.build, "node esbuild.config.mjs", "existing build script preserved");
+		equal(pkg.version, "0.0.0", "package version untouched");
+	});
+
+	await test("records a state file with detected configuration", async () => {
+		const state = JSON.parse(await readFile(path.join(bare, ".obsidian-dev-harness.json"), "utf8"));
+		equal(state.plugin.id, "sample-plugin", "state plugin id");
+		equal(state.build.script, "build", "state build script (one-shot, not the watch build)");
+		equal(state.e2e.vaultMode, "persistent", "default vault mode keeps the dev vault");
+		assert(typeof state.harnessVersion === "string", "harnessVersion recorded");
+	});
+
+	await test("adds managed block markers to AGENTS.md", async () => {
+		const text = await readFile(path.join(bare, "AGENTS.md"), "utf8");
+		assert(text.includes("<!-- odh:begin testing v"), "begin marker");
+		assert(text.includes("<!-- odh:end testing -->"), "end marker");
+		assert(text.includes("Test-driven development"), "policy text present");
+		// The writing anchor is policy, not decoration: without the skill name and
+		// its source an agent in this repo cannot find or install it.
+		assert(text.includes("writing-clearly-and-concisely"), "writing skill anchored");
+		assert(text.includes("obra/the-elements-of-style"), "writing skill source named");
+	});
+
+	await test("is idempotent: a second apply does nothing", async () => {
+		const out = run(["init", "--apply"], { cwd: bare });
+		equal(out.code, 0, "second apply exit code");
+		assert(out.stdout.includes("nothing to do"), `expected no-op, got:\n${out.stdout}`);
+		const backups = (await readdir(path.join(bare, "scripts"))).filter((f) => f.endsWith(".odh-bak"));
+		equal(backups.length, 0, "no backup files on a no-op run");
+	});
+
+	await test("audit passes once the harness is installed", async () => {
+		const out = runJson(["audit"], { cwd: bare });
+		equal(out.code, 0, `audit exit code\n${out.stdout}`);
+		equal(out.json.ok, true, "audit ok");
+		assert(!out.json.gaps.length, `unexpected gaps: ${out.json.gaps.join(", ")}`);
+	});
+
+	group("upgrade");
+
+	await test("detects an outdated managed file", async () => {
+		const out = runJson(["detect"], { cwd: partial });
+		equal(out.json.harness.mode, "upgrade", "mode");
+		assert(out.json.harness.outdated.includes("scripts/run-unit-tests.mjs"), "outdated runner listed");
+	});
+
+	await test("upgrades the managed file and keeps a backup", async () => {
+		const out = run(["upgrade", "--apply"], { cwd: partial });
+		equal(out.code, 0, `upgrade exit code\n${out.stdout}\n${out.stderr}`);
+		const runner = await readFile(path.join(partial, "scripts", "run-unit-tests.mjs"), "utf8");
+		assert(/@odh:template scripts\/run-unit-tests\.mjs v1/.test(runner), "runner replaced with v1");
+		const backups = await readdir(path.join(partial, ".odh", "backup")).catch(() => []);
+		assert(
+			backups.some((name) => name.startsWith("run-unit-tests.mjs.")),
+			`backup of the replaced file under .odh/backup (found: ${backups.join(", ") || "none"})`,
+		);
+		assert(
+			!(await exists(path.join(partial, "scripts", "run-unit-tests.mjs.odh-bak"))),
+			"no litter beside the file",
+		);
+	});
+
+	await test("never overwrites a developer-owned mock or test", async () => {
+		const mock = await readFile(path.join(partial, "tests", "mocks", "obsidian.ts"), "utf8");
+		assert(mock.includes("extended by the developer"), "local mock must survive");
+		const existing = await readFile(path.join(partial, "tests", "unit", "existing.test.ts"), "utf8");
+		equal(existing, "// existing test\nexport {};\n", "existing test untouched");
+	});
+
+	await test("appends the policy block without losing existing AGENTS.md content", async () => {
+		const text = await readFile(path.join(partial, "AGENTS.md"), "utf8");
+		assert(text.includes("Custom repo-specific rules live here."), "hand-written section preserved");
+		assert(text.includes("<!-- odh:begin testing v"), "managed block appended");
+	});
+
+	await test("refreshing the block twice does not duplicate it", async () => {
+		await writeFile(path.join(partial, "AGENTS.md"), (await readFile(path.join(partial, "AGENTS.md"), "utf8")).replace("odh:begin testing v1", "odh:begin testing v0"));
+		run(["upgrade", "--apply"], { cwd: partial });
+		const text = await readFile(path.join(partial, "AGENTS.md"), "utf8");
+		equal((text.match(/odh:begin testing/g) ?? []).length, 1, "exactly one managed block");
+		assert(text.includes("Custom repo-specific rules live here."), "content still preserved");
+	});
+
+	group("generated harness executes");
+
+	const ready = await linkDeps(bare);
+	if (ready) {
+		await test("generated unit runner runs the fixture tests green", async () => {
+			const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs"], { cwd: bare, encoding: "utf8" });
+			assert(result.status === 0, `runner exited ${result.status}\n${result.stdout}\n${result.stderr}`);
+			assert(/ℹ pass [1-9]/.test(result.stdout), `no passing tests in output:\n${result.stdout}`);
+		});
+
+		await test("generated unit runner reports red instead of a false green", async () => {
+			await writeFile(
+				path.join(bare, "tests", "unit", "zz-failing.test.ts"),
+				'import { test } from "node:test";\nimport { strict as assert } from "node:assert";\ntest("deliberate failure", () => { assert.equal(1, 2, "boom"); });\n',
+			);
+			const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs"], { cwd: bare, encoding: "utf8" });
+			assert(result.status !== 0, "a failing test must make the runner exit non-zero");
+			await rm(path.join(bare, "tests", "unit", "zz-failing.test.ts"), { force: true });
+		});
+
+		await test("a test file that registers no tests fails loudly", async () => {
+			// esbuild drops an unused TS import, so this file bundles to nothing
+			// and `node --test` would report it as a passing file. That is a
+			// false green; the runner must refuse it.
+			await writeFile(path.join(bare, "tests", "unit", "zz-empty.test.ts"), 'import { nope } from "../does-not-exist";\n');
+			const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs"], { cwd: bare, encoding: "utf8" });
+			assert(result.status !== 0, "a bundle with no tests must exit non-zero");
+			assert(/registers no tests/.test(result.stderr + result.stdout), "explains the empty bundle");
+			await rm(path.join(bare, "tests", "unit", "zz-empty.test.ts"), { force: true });
+		});
+
+		await test("an unresolvable import fails loudly", async () => {
+			await writeFile(
+				path.join(bare, "tests", "unit", "zz-broken.test.ts"),
+				'import { test } from "node:test";\nimport { helper } from "../missing-module";\ntest("uses the helper", () => { helper(); });\n',
+			);
+			const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs"], { cwd: bare, encoding: "utf8" });
+			assert(result.status !== 0, "a bundle error must exit non-zero");
+			assert(/BUNDLE FAILED/.test(result.stderr + result.stdout), "bundle error surfaced");
+			await rm(path.join(bare, "tests", "unit", "zz-broken.test.ts"), { force: true });
+		});
+	} else {
+		skip("generated unit runner runs the fixture tests green", "no --deps with esbuild");
+		skip("generated unit runner reports red instead of a false green", "no --deps with esbuild");
+		skip("a test file that registers no tests fails loudly", "no --deps with esbuild");
+		skip("an unresolvable import fails loudly", "no --deps with esbuild");
+	}
+
+	group("generated files are structurally sound");
+
+	for (const file of ["scripts/run-unit-tests.mjs", "tests/e2e/run-obsidian-cli.mjs", "scripts/check-pr-tests.mjs"]) {
+		await test(`${file} parses as ESM`, async () => {
+			const result = spawnSync(process.execPath, ["--check", path.join(bare, file)], { encoding: "utf8" });
+			equal(result.status, 0, `${file} failed to parse: ${result.stderr}`);
+		});
+	}
+
+	await test("e2e runner carries the vault guards", async () => {
+		const text = await readFile(path.join(bare, "tests", "e2e", "run-obsidian-cli.mjs"), "utf8");
+		assert(text.includes("refusing to touch unexpected vault"), "vault name guard");
+		assert(text.includes("odh-test-vault.json"), "marker guard");
+		assert(text.includes("dev:errors"), "error capture");
+		assert(/\[\(ERROR\|WARN/.test(text) || text.includes("ERROR|WARN"), "console level parsing");
+	});
+
+	await test("unit runner aliases the obsidian mock", async () => {
+		const text = await readFile(path.join(bare, "scripts", "run-unit-tests.mjs"), "utf8");
+		assert(text.includes("alias: { obsidian: mockPath }"), "alias present");
+		assert(text.includes("--test"), "node:test runner used");
+	});
+
+	group("PR test gate");
+
+	await test("fails when source changes without tests", async () => {
+		const result = spawnSync(process.execPath, ["scripts/check-pr-tests.mjs", "--files=src/main.ts,README.md"], { cwd: bare, encoding: "utf8" });
+		equal(result.status, 1, `gate exit code\n${result.stdout}${result.stderr}`);
+		assert(/does not change any tests/.test(result.stderr), "explains the failure");
+	});
+
+	await test("passes when source changes come with a test", async () => {
+		const result = spawnSync(process.execPath, ["scripts/check-pr-tests.mjs", "--files=src/main.ts,tests/unit/harness.test.ts"], { cwd: bare, encoding: "utf8" });
+		equal(result.status, 0, `gate exit code\n${result.stdout}${result.stderr}`);
+	});
+
+	await test("passes on maintainer waiver", async () => {
+		const result = spawnSync(process.execPath, ["scripts/check-pr-tests.mjs", "--files=src/main.ts"], {
+			cwd: bare,
+			encoding: "utf8",
+			env: { ...process.env, PR_LABELS: "skip-test-check" },
+		});
+		equal(result.status, 0, `waived gate exit code\n${result.stdout}${result.stderr}`);
+	});
+
+	await test("passes when only docs change", async () => {
+		const result = spawnSync(process.execPath, ["scripts/check-pr-tests.mjs", "--files=README.md"], { cwd: bare, encoding: "utf8" });
+		equal(result.status, 0, "docs-only change must not trip the gate");
+	});
+
+	group("test vault isolation");
+
+	// Every test vault lives in the harness root, never in the repo, so a
+	// delete can only ever destroy something disposable.
+	const VAULTS_ROOT = path.join(workdir, "vaults");
+	const odh = (args) =>
+		spawnSync(process.execPath, ["scripts/odh-vault.mjs", ...args], {
+			cwd: bare,
+			encoding: "utf8",
+			env: { ...process.env, ODH_VAULT_ROOT: VAULTS_ROOT },
+		});
+
+	await test("creates the vault in the harness root, never in the repo", async () => {
+		await mkdir(path.join(bare, "build"), { recursive: true });
+		await writeFile(path.join(bare, "build", "main.js"), "/* fixture bundle */\n");
+		await writeFile(path.join(bare, "build", "manifest.json"), JSON.stringify(MANIFEST));
+		const result = odh([
+			"create",
+			"--name",
+			"odh-e2e-sample-plugin",
+			"--plugin",
+			"sample-plugin",
+			"--artifact",
+			"build",
+			"--no-register",
+		]);
+		equal(result.status, 0, `create failed\n${result.stdout}\n${result.stderr}`);
+
+		const vault = path.join(VAULTS_ROOT, "odh-e2e-sample-plugin");
+		assert(await exists(vault), `vault not created under ${VAULTS_ROOT}`);
+		assert(!vault.startsWith(bare + path.sep), "the vault must not live inside the repo");
+		const enabled = JSON.parse(await readFile(path.join(vault, ".obsidian", "community-plugins.json"), "utf8"));
+		equal(enabled.length, 1, "exactly one community plugin enabled");
+		equal(enabled[0], "sample-plugin", "the plugin under test");
+		assert(await exists(path.join(vault, ".obsidian", "plugins", "sample-plugin", "main.js")), "built main.js installed");
+		const pluginFolders = await readdir(path.join(vault, ".obsidian", "plugins"));
+		equal(pluginFolders.length, 1, `no foreign plugins: ${pluginFolders.join(", ")}`);
+		assert(!(await exists(path.join(vault, ".obsidian", "themes"))), "no inherited themes");
+	});
+
+	await test("writes the marker that proves a vault is disposable", async () => {
+		const marker = JSON.parse(
+			await readFile(path.join(VAULTS_ROOT, "odh-e2e-sample-plugin", ".obsidian", "odh-test-vault.json"), "utf8"),
+		);
+		equal(marker.harness, "obsidian-dev-harness", "marker names the harness");
+		equal(marker.vault, "odh-e2e-sample-plugin", "marker names the vault");
+	});
+
+	await test("refuses a directory under the root that it did not create", async () => {
+		// The deterministic real-vs-test decision: no marker means "real vault",
+		// even inside the test root.
+		const lookalike = path.join(VAULTS_ROOT, "someone-elses-vault");
+		await mkdir(path.join(lookalike, ".obsidian"), { recursive: true });
+		await writeFile(path.join(lookalike, "important.md"), "# not disposable\n");
+		for (const args of [
+			["destroy", "--name", "someone-elses-vault", "--force"],
+			["reset", "--name", "someone-elses-vault", "--all"],
+			["open", "--name", "someone-elses-vault"],
+		]) {
+			const result = odh(args);
+			assert(result.status !== 0, `${args[0]} accepted a vault without a marker`);
+			assert(/not a harness test vault/.test(result.stderr), `no clear refusal for ${args[0]}: ${result.stderr}`);
+		}
+		assert(await exists(path.join(lookalike, "important.md")), "the lookalike vault must be untouched");
+	});
+
+	await test("seeds initial content like the Sandbox, never its plugins", async () => {
+		// A stand-in for a vault whose notes you want: content comes across, the
+		// .obsidian folder (plugins, themes, workspace) must not.
+		const seed = path.join(bare, "tests", "e2e", "vault-seed");
+		await mkdir(path.join(seed, "notes"), { recursive: true });
+		await mkdir(path.join(seed, ".obsidian", "plugins", "foreign"), { recursive: true });
+		await writeFile(path.join(seed, "notes", "welcome.md"), "# Seed note\n");
+		await writeFile(path.join(seed, ".obsidian", "plugins", "foreign", "main.js"), "// must not travel");
+		const result = odh([
+			"create",
+			"--name",
+			"odh-e2e-seeded",
+			"--plugin",
+			"sample-plugin",
+			"--artifact",
+			"build",
+			"--seed",
+			seed,
+			"--no-register",
+		]);
+		equal(result.status, 0, `seed create failed\n${result.stdout}${result.stderr}`);
+		const vault = path.join(VAULTS_ROOT, "odh-e2e-seeded");
+		assert(await exists(path.join(vault, "notes", "welcome.md")), "seed content copied");
+		const plugins = await readdir(path.join(vault, ".obsidian", "plugins"));
+		equal(plugins.length, 1, `seed must not bring plugins: ${plugins.join(", ")}`);
+	});
+
+	await test("persistent mode keeps accumulated data across runs", async () => {
+		const args = ["create", "--name", "odh-e2e-persistent", "--plugin", "sample-plugin", "--artifact", "build", "--reuse", "--no-register"];
+		odh(args);
+		const vault = path.join(VAULTS_ROOT, "odh-e2e-persistent");
+		await writeFile(path.join(vault, "accumulated.md"), "# produced by a previous run\n");
+		const second = odh(args);
+		equal(second.status, 0, `reuse failed\n${second.stdout}${second.stderr}`);
+		assert(await exists(path.join(vault, "accumulated.md")), "data from the previous run must survive");
+		const out = JSON.parse(second.stdout);
+		equal(out.reused, true, "reported as reused");
+	});
+
+	await test("--reset content wipes notes but keeps plugin config", async () => {
+		const result = odh(["reset", "--name", "odh-e2e-persistent", "--content"]);
+		equal(result.status, 0, `reset failed\n${result.stdout}${result.stderr}`);
+		const vault = path.join(VAULTS_ROOT, "odh-e2e-persistent");
+		assert(!(await exists(path.join(vault, "accumulated.md"))), "notes removed");
+		assert(await exists(path.join(vault, ".obsidian", "plugins", "sample-plugin")), "plugin config kept");
+	});
+
+	await test("prefers a one-shot build script over a watch build", async () => {
+		// Most Obsidian repos have `build:dev` in watch mode; choosing it makes an
+		// automated run hang forever (found on BRAT).
+		const fixture = path.join(workdir, "buildchoice");
+		await mkdir(path.join(fixture, "src"), { recursive: true });
+		await writeFile(path.join(fixture, "manifest.json"), JSON.stringify(MANIFEST));
+		await writeFile(path.join(fixture, "versions.json"), JSON.stringify({ "1.2.3": "1.5.0" }));
+		await writeFile(
+			path.join(fixture, "package.json"),
+			JSON.stringify({ name: "x", scripts: { "build:dev": "node watch.mjs", "build:beta": "node build.mjs", build: "node build.mjs" } }),
+		);
+		const result = run(["init", "--apply"], { cwd: fixture });
+		const state = JSON.parse(await readFile(path.join(fixture, ".obsidian-dev-harness.json"), "utf8"));
+		equal(state.build.script, "build:beta", `expected a one-shot build script, got ${state.build.script}\n${result.stdout}`);
+	});
+
+	await test("does not install the sample test over a repo's own mock", async () => {
+		// A repo with its own tests/mocks/obsidian.ts has a different API; the
+		// sample test would fail to bundle against it (found on BRAT).
+		const fixture = path.join(workdir, "ownmock");
+		await mkdir(path.join(fixture, "tests", "mocks"), { recursive: true });
+		await writeFile(path.join(fixture, "manifest.json"), JSON.stringify(MANIFEST));
+		await writeFile(path.join(fixture, "versions.json"), JSON.stringify({ "1.2.3": "1.5.0" }));
+		await writeFile(path.join(fixture, "package.json"), JSON.stringify({ name: "x", scripts: { build: "true" } }));
+		await writeFile(path.join(fixture, "tests", "mocks", "obsidian.ts"), "export class Notice {}\n");
+		await mkdir(path.join(fixture, "tests", "unit"), { recursive: true });
+		await writeFile(
+			path.join(fixture, "tests", "unit", "existing.test.ts"),
+			'import { test } from "node:test";\nimport assert from "node:assert/strict";\n\ntest("a repo-owned suite", () => { assert.ok(true); });\n',
+		);
+		const result = run(["init", "--apply"], { cwd: fixture });
+		equal(result.code, 0, `init failed\n${result.stdout}`);
+		assert(!(await exists(path.join(fixture, "tests", "unit", "harness.test.ts"))), "sample test must not be installed");
+		assert(/brings its own tests\/mocks\/obsidian\.ts/.test(result.stdout), `expected the reason in the output:\n${result.stdout}`);
+	});
+
+	await test("does not append a second policy when a Testing section exists", async () => {
+		// Two competing testing policies in one file is worse than none: report,
+		// do not append.
+		const fixture = path.join(workdir, "handwritten");
+		await mkdir(fixture, { recursive: true });
+		await writeFile(path.join(fixture, "manifest.json"), JSON.stringify(MANIFEST));
+		await writeFile(path.join(fixture, "versions.json"), JSON.stringify({ "1.2.3": "1.5.0" }));
+		await writeFile(path.join(fixture, "package.json"), JSON.stringify({ name: "x", scripts: { build: "true" } }));
+		await writeFile(
+			path.join(fixture, "AGENTS.md"),
+			"# Guidelines\n\n## Testing\n\nWe test by hand, on Tuesdays.\n",
+		);
+		const result = run(["init"], { cwd: fixture });
+		assert(/hand-written testing section/.test(result.stdout), `expected a conflict note, got:\n${result.stdout}`);
+		const text = await readFile(path.join(fixture, "AGENTS.md"), "utf8");
+		equal((text.match(/## Testing/g) ?? []).length, 1, "no duplicate testing section");
+		assert(!text.includes("odh:begin testing"), "block not appended without --force");
+	});
+
+	await test("--no-register leaves Obsidian's vault registry alone", async () => {
+		const registry = JSON.parse(await readFile(path.join(os.homedir(), "Library", "Application Support", "obsidian", "obsidian.json"), "utf8").catch(() => '{"vaults":{}}'));
+		const listed = Object.values(registry.vaults ?? {}).some((entry) => path.basename(entry.path ?? "") === "odh-e2e-sample-plugin");
+		equal(listed, false, "selftest must never register a vault in the user's Obsidian");
+	});
+
+	await test("destroy removes the vault", async () => {
+		const result = odh(["destroy", "--name", "odh-e2e-sample-plugin"]);
+		equal(result.status, 0, `destroy failed\n${result.stdout}\n${result.stderr}`);
+		assert(!(await exists(path.join(VAULTS_ROOT, "odh-e2e-sample-plugin"))), "vault directory removed");
+	});
+
+	await test("e2e runner only accepts vaults it created", async () => {
+		const text = await readFile(path.join(bare, "tests", "e2e", "run-obsidian-cli.mjs"), "utf8");
+		assert(text.includes('"ephemeral"'), "vaultMode branch present");
+		assert(text.includes("odh-vault.mjs"), "delegates to the vault tool");
+		assert(text.includes("odh-test-vault.json"), "checks the marker before running");
+		assert(!text.includes("takeBackup"), "no backup/restore of an existing vault");
+		assert(!/vaultMode === "existing"/.test(text), "existing-vault mode removed");
+	});
+
+	await test("refuses a vault name that escapes the harness root", async () => {
+		for (const evil of ["../../etc", "..", "a/b"]) {
+			const result = odh(["destroy", "--name", evil]);
+			assert(result.status !== 0, `destroy accepted the name "${evil}"`);
+			assert(/invalid vault name|outside/.test(result.stderr), `no clear refusal for "${evil}": ${result.stderr}`);
+		}
+	});
+
+	await test("the vendored CLI can audit the repo it was installed into", async () => {
+		// Regression: the vendored copy resolved templates relative to the repo,
+		// so every `npm run harness:audit` failed with "template missing".
+		const result = spawnSync(process.execPath, [".odh/harness.mjs", "audit", "--json"], { cwd: bare, encoding: "utf8" });
+		equal(result.status, 0, `vendored audit failed\n${result.stdout}\n${result.stderr}`);
+		const report = JSON.parse(result.stdout);
+		assert(Array.isArray(report.checks), "vendored audit produced a report");
+		assert(await exists(path.join(bare, ".odh", "templates", "scripts", "check-pr-tests.mjs")), "templates vendored");
+	});
+
+	await test("a suite with zero registered tests fails", async () => {
+		// `describe` without a `test` still imports node:test, so the source-level
+		// guard passes; only the runner's summary can catch it.
+		if (!(await exists(path.join(bare, "node_modules", "esbuild")))) return;
+		await writeFile(
+			path.join(bare, "tests", "unit", "zz-noreg.test.ts"),
+			'import { describe } from "node:test";\ndescribe("a suite with no cases", () => {});\n',
+		);
+		const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs"], { cwd: bare, encoding: "utf8" });
+		await rm(path.join(bare, "tests", "unit", "zz-noreg.test.ts"), { force: true });
+		assert(result.status !== 0, "zero registered tests must fail the run");
+		assert(/registers no test|only \d+ passing/.test(result.stdout + result.stderr), "explains the empty suite");
+	});
+	group("forensics");
+
+	const sqliteAvailable = spawnSync("sqlite3", ["--version"], { encoding: "utf8" }).status === 0;
+	const forensicsArgs = (extra = []) => [
+		path.join(SKILL_DIR, "scripts", "forensics.mjs"),
+		"--hermes-db", path.join(workdir, "hermes.db"),
+		"--copilot-db", path.join(workdir, "copilot.db"),
+		"--state-dir", path.join(workdir, "fstate"),
+		"--out", path.join(workdir, "digest.md"),
+		"--days", "3650",
+		...extra,
+	];
+
+	if (sqliteAvailable) {
+		const seed = (db, sql) => spawnSync("sqlite3", [db, sql], { encoding: "utf8" });
+		await test("reads both stores and writes a digest", async () => {
+			seed(path.join(workdir, "hermes.db"), `
+				CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, tool_calls TEXT, tool_name TEXT, timestamp REAL);
+				INSERT INTO messages (session_id, role, content, tool_name, timestamp) VALUES
+				  ('s1','user','Set up the harness for my obsidian plugin','user',${Date.now() / 1000}),
+				  ('s1','tool','Error: dev:console requires dev:debug on before capture','terminal',${Date.now() / 1000}),
+				  ('s1','assistant','Routine prose about nothing in particular','assistant',${Date.now() / 1000});
+			`);
+			seed(path.join(workdir, "copilot.db"), `
+				CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, cwd TEXT, repository TEXT, branch TEXT, summary TEXT, created_at TEXT, updated_at TEXT);
+				CREATE TABLE IF NOT EXISTS turns (id INTEGER PRIMARY KEY, session_id TEXT, turn_index INTEGER, user_message TEXT, assistant_response TEXT, timestamp TEXT);
+				INSERT INTO sessions (id, cwd) VALUES ('c1','/tmp/plugin-worktree');
+				INSERT INTO turns (session_id, turn_index, user_message, assistant_response, timestamp) VALUES
+				  ('c1', 1, 'deploy the obsidian plugin to the sandbox', 'Deployed and reloaded the plugin.', '2026-07-01T10:00:00Z');
+			`);
+			const result = spawnSync(process.execPath, forensicsArgs(["--json"]), { encoding: "utf8" });
+			equal(result.status, 0, `forensics failed\n${result.stdout}\n${result.stderr}`);
+			const report = JSON.parse(result.stdout);
+			assert(report.hermes.messages >= 2, "hermes messages matched");
+			assert(report.copilot.turns >= 1, "copilot turns matched");
+			const digest = await readFile(path.join(workdir, "digest.md"), "utf8");
+			assert(digest.includes("requires dev:debug"), "the failure signal reached the digest");
+			assert(digest.includes("sandbox"), "copilot material reached the digest");
+			assert(!digest.includes("Routine prose"), "routine assistant prose is filtered out");
+		});
+
+		await test("never modifies either store", async () => {
+			const hash = async (p) => (await import("node:crypto")).createHash("sha256").update(await readFile(p)).digest("hex");
+			const before = [await hash(path.join(workdir, "hermes.db")), await hash(path.join(workdir, "copilot.db"))];
+			spawnSync(process.execPath, forensicsArgs(), { encoding: "utf8" });
+			const after = [await hash(path.join(workdir, "hermes.db")), await hash(path.join(workdir, "copilot.db"))];
+			equal(after.join(","), before.join(","), "store bytes must be identical after a run");
+		});
+
+		await test("advances the watermark, and --dry-run does not", async () => {
+			const statePath = path.join(workdir, "fstate", "forensics-state.json");
+			const first = JSON.parse(await readFile(statePath, "utf8"));
+			assert(first.since, "watermark recorded");
+			await new Promise((resolve) => setTimeout(resolve, 1100));
+			spawnSync(process.execPath, forensicsArgs(["--dry-run"]), { encoding: "utf8" });
+			const second = JSON.parse(await readFile(statePath, "utf8"));
+			equal(second.since, first.since, "--dry-run must not advance the watermark");
+		});
+	} else {
+		skip("reads both stores and writes a digest", "sqlite3 not on PATH");
+		skip("never modifies either store", "sqlite3 not on PATH");
+		skip("advances the watermark, and --dry-run does not", "sqlite3 not on PATH");
+	}
+
+	group("local mode");
+
+	const localRepo = path.join(workdir, "local-repo");
+	const localWsRoot = path.join(workdir, "ws");
+	await mkdir(path.join(localRepo, "src"), { recursive: true });
+	await writeFile(path.join(localRepo, "manifest.json"), JSON.stringify({ ...MANIFEST, id: "local-plugin" }));
+	await writeFile(path.join(localRepo, "versions.json"), JSON.stringify({ "1.2.3": "1.5.0" }));
+	await writeFile(path.join(localRepo, "package.json"), JSON.stringify({ name: "local-plugin", scripts: { build: "true" } }));
+	await writeFile(path.join(localRepo, "src", "index.ts"), 'export const greet = (n: string) => `hi ${n}`;\n');
+	await linkDeps(localRepo);
+	const localEnv = { ...process.env, ODH_WORKSPACE_ROOT: localWsRoot };
+	const localRun = (args, opts = {}) => spawnSync(process.execPath, [HARNESS, ...args], { cwd: localRepo, encoding: "utf8", env: localEnv, ...opts });
+
+	await test("installs the harness outside the repo and leaves it untouched", async () => {
+		const before = (await readdir(localRepo, { recursive: true })).sort().join("\n");
+		const result = localRun(["local"]);
+		equal(result.status, 0, `local failed\n${result.stdout}\n${result.stderr}`);
+		const after = (await readdir(localRepo, { recursive: true })).sort().join("\n");
+		equal(after, before, "local mode must not add a single file to the repository");
+		const ws = path.join(localWsRoot, "local-plugin");
+		assert(await exists(path.join(ws, "scripts", "run-unit-tests.mjs")), "runner installed in the workspace");
+		assert(await exists(path.join(ws, "harness.json")), "workspace state recorded");
+		const state = JSON.parse(await readFile(path.join(ws, "harness.json"), "utf8"));
+		equal(state.mode, "local", "mode recorded as local");
+		equal(state.repoRoot, await realpath(localRepo), "repo root recorded");
+	});
+
+	await test("the workspace runner tests the plugin through @plugin/*", async () => {
+		if (!(await exists(path.join(localRepo, "node_modules", "esbuild")))) return;
+		const ws = path.join(localWsRoot, "local-plugin");
+		const runner = path.join(ws, "scripts", "run-unit-tests.mjs");
+		const first = spawnSync(process.execPath, [runner, "--root", localRepo, "--tests", path.join(ws, "tests")], { encoding: "utf8" });
+		equal(first.status, 0, `runner failed\n${first.stdout}\n${first.stderr}`);
+		await writeFile(
+			path.join(ws, "tests", "unit", "alias.test.ts"),
+			'import { test } from "node:test";\nimport assert from "node:assert/strict";\nimport { greet } from "@plugin/index";\n\ntest("alias resolves", () => { assert.equal(greet("x"), "hi x"); });\n',
+		);
+		const second = spawnSync(process.execPath, [runner, "--root", localRepo, "--tests", path.join(ws, "tests")], { encoding: "utf8" });
+		equal(second.status, 0, `alias import failed\n${second.stdout}\n${second.stderr}`);
+	});
+
+	await test("promote writes the harness into the repo", async () => {
+		const ws = path.join(localWsRoot, "local-plugin");
+		const result = localRun(["promote", "--workspace", ws]);
+		equal(result.status, 0, `promote failed\n${result.stdout}\n${result.stderr}`);
+		assert(await exists(path.join(localRepo, "tests", "unit", "harness.test.ts")), "unit tests now in the repo");
+		assert(await exists(path.join(localRepo, ".obsidian-dev-harness.json")), "repo state written");
+		const state = JSON.parse(await readFile(path.join(ws, "harness.json"), "utf8"));
+		equal(state.mode, "promoted", "workspace marked promoted");
+	});
+
+} finally {
+	if (KEEP) {
+		console.log(`\nfixtures kept in ${workdir}`);
+	} else {
+		await rm(workdir, { recursive: true, force: true });
+	}
+}
+
+// --- the install shim -----------------------------------------------------
+// A repo can carry `npm run harness:audit` with no `.odh/` behind it, because a
+// clone, a branch switch, or a deleted directory can leave the scripts and drop
+// the harness. The shim must say how to get it, not print MODULE_NOT_FOUND.
+
+group("install shim");
+
+{
+	const shim = path.join(SKILL_DIR, "templates", "scripts", "odh.mjs");
+	const dir = await mkdtemp(path.join(os.tmpdir(), "odh-shim-"));
+
+	await test("points at the curl installer when the harness is missing", async () => {
+		const out = spawnSync(process.execPath, [shim, "audit"], { cwd: dir, encoding: "utf8" });
+		equal(out.status, 1, "exits 1");
+		assert(out.stderr.includes("curl -fsSL"), `no install command in output:\n${out.stderr}`);
+		assert(out.stderr.includes("obsidian-dev-harness"), "names the repository");
+		assert(!out.stderr.includes("MODULE_NOT_FOUND"), "no raw module error leaked");
+	});
+
+	await test("forwards to the vendored harness and keeps its exit code", async () => {
+		await mkdir(path.join(dir, ".odh"), { recursive: true });
+		await writeFile(
+			path.join(dir, ".odh", "harness.mjs"),
+			'console.log("args:" + process.argv.slice(2).join(","));process.exit(3);\n',
+			"utf8",
+		);
+		const out = spawnSync(process.execPath, [shim, "audit", "--json"], { cwd: dir, encoding: "utf8" });
+		equal(out.status, 3, "exit code passed through");
+		assert(out.stdout.includes("args:audit,--json"), `arguments not forwarded:\n${out.stdout}`);
+	});
+
+	await rm(dir, { recursive: true, force: true });
+}
+
+// --- summary --------------------------------------------------------------
+
+const failed = results.filter((entry) => entry.status === "fail");
+const skipped = results.filter((entry) => entry.status === "skip");
+const passed = results.filter((entry) => entry.status === "pass");
+
+console.log(`\n${passed.length} passed, ${failed.length} failed, ${skipped.length} skipped`);
+if (failed.length > 0) {
+	for (const entry of failed) console.error(`  FAILED: ${entry.label}`);
+	process.exitCode = 1;
+}
+if (skipped.length > 0) {
+	console.log("  (skips are not passes — rerun with --deps <node_modules> to execute the generated runner)");
+}
