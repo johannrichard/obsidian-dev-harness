@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.6.1
+version: 1.6.2
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -52,23 +52,28 @@ a release.
 The skill and the public repository are the same files. A change that ships into
 repos ships twice, so cut a release rather than pushing to `main` and hoping:
 
-1. Make and test the change in the skill (selftest green).
+1. Make and test the change in the skill (selftest green, execution cases not
+   skipped).
 2. Mirror into the repository: `scripts/`, `templates/`, `references/`,
    `SKILL.md`, and `templates/install.sh` → `install.sh`.
 3. Bump `HARNESS_VERSION` in `scripts/harness.mjs` **and** `version` in
    `SKILL.md`. They move together; a repo reports the former in `audit`.
-4. Tag, release, and attach the installer as a **release asset**:
-   `git tag -a vX.Y.Z && gh release create vX.Y.Z && gh release upload vX.Y.Z install.sh`
-5. Verify what a stranger gets: install from
-   `releases/latest/download/install.sh` into a throwaway fixture plugin repo
-   (its own `package.json`, `manifest.json`, one `src/*.ts`), then delete `.odh/`
-   and run `node scripts/odh.mjs audit --fetch` to prove the self-heal path.
-6. `curl` the asset and `md5 -q` it against the repo copy — a mismatch means the
-   asset was not re-uploaded after the last edit.
+4. Tag and release, then verify what a stranger gets: install from a **raw tag
+   URL** (the pinned form above) into a fresh throwaway fixture plugin repo, then
+   delete `.odh/` and run `node scripts/odh.mjs audit --fetch` to prove the
+   self-heal path. A fixture built from an older copy carries an older shim and
+   cannot test the new URL.
+5. `curl` the tag URL and compare its size with the repo file — a mismatch means
+   the tag was cut before the last edit.
 
-Install is `curl`, never npm: the tarball comes from
-`codeload.github.com/<owner>/<repo>/tar.gz/refs/tags/<ref>` (tags) or
-`refs/heads/<ref>` (branches). `refs/<ref>` resolves to neither and 404s.
+Install is `curl`, never npm, and the URL is a **raw tag ref**. Do **not** serve
+the installer from a release asset: an asset re-uploaded with `--clobber` returns
+404 at `releases/latest/download/…` while the API still reports it uploaded and
+correctly sized. A tag ref is immutable; `main` catches up minutes after a push.
+`install.sh` itself pulls the source from
+`codeload.github.com/<owner>/<repo>/tar.gz/refs/tags/<ref>` or
+`refs/heads/<ref>` — `refs/<ref>` resolves to neither and 404s. Full checklist,
+CI matrix and the consumer-workflow step: `references/release-and-ci.md`.
 
 ## Procedure
 
@@ -361,6 +366,19 @@ wrong, and monthly otherwise. For one specific session, use the
   clone, deleted directory). Every generated script must call
   `node scripts/odh.mjs …`, never `node .odh/harness.mjs …` directly, or the
   failure is a `MODULE_NOT_FOUND` stack instead of the install command.
+- **Count before you state a number.** File totals, check counts and "nothing is
+  committed" are claims: run `git status --porcelain -uall | wc -l` and
+  `git log --oneline -3`. A number repeated from earlier in the session is
+  usually stale — the working tree changes under you between turns.
+- **A green suite on a developer machine proves less than it looks.** Anything
+  that reads app state — the Obsidian registry, a vault root under `$HOME` —
+  passes locally and fails on a clean runner. Keep cleanup and inspection
+  independent of `obsidian.json`, and prove it by re-running the selftest with
+  `HOME` pointed at an empty directory before trusting CI with it. When CI
+  disagrees with your machine, believe CI.
+- **Verify a third-party repo path by fetching it, not from memory.** A path
+  written into a template ships to every repo that runs `init`; clone the repo
+  or fetch the raw file first, then paste what you saw.
 
 More: `references/troubleshooting.md`.
 
@@ -379,6 +397,8 @@ More: `references/troubleshooting.md`.
   harness runner: which checks are portable, the `ctx` mapping, the vault order.
 - `references/writing.md` — house style for generated files, messages and PR
   notes; the Strunk rules applied to this project.
+- `references/release-and-ci.md` — cut a release, choose an install URL, run the
+  selftest in Actions, and reproduce a clean CI machine locally.
 - `references/subagent-routing.md` — route, brief and verify delegated work.
 - `references/skill-eval.md` — how this skill tests and upgrades itself.
 - `references/provenance.md` — what is verified, what is inferred, where from.

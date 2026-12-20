@@ -616,6 +616,17 @@ try {
 		assert(!/vaultMode === "existing"/.test(text), "existing-vault mode removed");
 	});
 
+	await test("asks before rebuilding a missing vault, and never rebuilds unasked", async () => {
+		const text = await readFile(path.join(bare, "tests", "e2e", "run-obsidian-cli.mjs"), "utf8");
+		assert(text.includes("Build a new test vault now? [y/N]"), "asks a person");
+		assert(text.includes("process.env.ODH_YES"), "honours ODH_YES for scripts");
+		assert(text.includes('process.argv.includes("--create")'), "honours --create for one run");
+		// Default No: only an explicit y/yes builds. An empty line, a timeout or
+		// any other word leaves the bench unbuilt.
+		assert(/\^y\(es\)\?\$\/i\.test/.test(text), "only y/yes counts as yes");
+		assert(text.includes("is not rebuilt without your say-so"), "fails when nobody said yes");
+	});
+
 	await test("refuses a vault name that escapes the harness root", async () => {
 		for (const evil of ["../../etc", "..", "a/b"]) {
 			const result = odh(["destroy", "--name", evil]);
