@@ -26,6 +26,27 @@ has a harness (it upgrades only what it owns).
   runs against a shared sandbox vault cluttered with other plugins.
 - Before a wave of AI-assisted contributions, so the gate exists first.
 
+## Where it lives
+
+The harness is published at
+[johannrichard/obsidian-dev-harness](https://github.com/johannrichard/obsidian-dev-harness)
+under MIT, and this skill is a copy of that repository. The repository is
+canonical: when the two differ, the repository wins and this skill is stale.
+
+A repo gets the harness one of two ways, neither through npm:
+
+```bash
+# install into the current repo, pinned or not
+curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply
+ODH_REF=v1.6.0 curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/download/v1.6.0/install.sh | bash -s -- init --apply
+```
+
+If a repo already carries `npm run harness:audit` but no `.odh/`, the shim at
+`scripts/odh.mjs` prints that command instead of a module error, and
+`node scripts/odh.mjs audit --fetch` installs and reruns in one step. Use the
+skill's own scripts (`scripts/harness.mjs`) only when working offline or before
+a release.
+
 ## Procedure
 
 Run from the plugin repo root. Scripts live in this skill's `scripts/`; resolve
