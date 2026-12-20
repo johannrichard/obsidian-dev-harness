@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.6.0
+version: 1.6.1
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -46,6 +46,29 @@ If a repo already carries `npm run harness:audit` but no `.odh/`, the shim at
 `node scripts/odh.mjs audit --fetch` installs and reruns in one step. Use the
 skill's own scripts (`scripts/harness.mjs`) only when working offline or before
 a release.
+
+## Publishing a release
+
+The skill and the public repository are the same files. A change that ships into
+repos ships twice, so cut a release rather than pushing to `main` and hoping:
+
+1. Make and test the change in the skill (selftest green).
+2. Mirror into the repository: `scripts/`, `templates/`, `references/`,
+   `SKILL.md`, and `templates/install.sh` → `install.sh`.
+3. Bump `HARNESS_VERSION` in `scripts/harness.mjs` **and** `version` in
+   `SKILL.md`. They move together; a repo reports the former in `audit`.
+4. Tag, release, and attach the installer as a **release asset**:
+   `git tag -a vX.Y.Z && gh release create vX.Y.Z && gh release upload vX.Y.Z install.sh`
+5. Verify what a stranger gets: install from
+   `releases/latest/download/install.sh` into a throwaway fixture plugin repo
+   (its own `package.json`, `manifest.json`, one `src/*.ts`), then delete `.odh/`
+   and run `node scripts/odh.mjs audit --fetch` to prove the self-heal path.
+6. `curl` the asset and `md5 -q` it against the repo copy — a mismatch means the
+   asset was not re-uploaded after the last edit.
+
+Install is `curl`, never npm: the tarball comes from
+`codeload.github.com/<owner>/<repo>/tar.gz/refs/tags/<ref>` (tags) or
+`refs/heads/<ref>` (branches). `refs/<ref>` resolves to neither and 404s.
 
 ## Procedure
 
@@ -143,6 +166,7 @@ written (and reviewed) before the implementation.
 | `tests/mocks/obsidian.ts` | create-once | `requestUrl`, `Notice`, `normalizePath`, `Platform` real; rest bare stubs |
 | `tests/unit/harness.test.ts` | create-once | the first green: proves the layer works |
 | `tests/e2e/run-obsidian-cli.mjs` | managed | live app: build, install, reload, DOM/persistence checks |
+| `scripts/odh.mjs` | managed | shim behind `npm run harness:*`; fetches the harness when `.odh/` is missing |
 | `scripts/odh-vault.mjs` | managed | disposable vaults for e2e (see below) |
 | `scripts/check-pr-tests.mjs` | managed | fails source changes without tests |
 | `.github/workflows/pr-tests.yml` | managed, opt-in | unit suite + the gate on every PR |
@@ -329,6 +353,14 @@ wrong, and monthly otherwise. For one specific session, use the
   copy/restore, and files written by read-then-write to keep hardlinks.
 - esbuild drops unused TS imports, so a "test" file with no `node:test` import
   bundles to nothing and `node --test` calls that file a pass.
+- The engine only **adds** missing `package.json` scripts; a script that exists
+  with a different command is left alone with a note. Changing a shipped
+  command therefore never reaches installed repos — say so, and update the
+  existing value by hand in each repo you care about.
+- A repo can hold `npm run harness:audit` with no `.odh/` behind it (fresh
+  clone, deleted directory). Every generated script must call
+  `node scripts/odh.mjs …`, never `node .odh/harness.mjs …` directly, or the
+  failure is a `MODULE_NOT_FOUND` stack instead of the install command.
 
 More: `references/troubleshooting.md`.
 

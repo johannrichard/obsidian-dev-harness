@@ -6,6 +6,8 @@ through the Obsidian CLI, in a test vault the harness creates and never yours.
 
 No test framework, no dependency, no npm package.
 
+[![selftest](https://github.com/johannrichard/obsidian-dev-harness/actions/workflows/selftest.yml/badge.svg?branch=main)](https://github.com/johannrichard/obsidian-dev-harness/actions/workflows/selftest.yml)
+
 ```bash
 curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply
 ```
