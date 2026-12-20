@@ -39,9 +39,15 @@ NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]')
 TMPDIR_ODH=$(mktemp -d "${TMPDIR:-/tmp}/odh-install.XXXXXX")
 trap 'rm -rf "$TMPDIR_ODH"' EXIT
 
-URL="https://codeload.github.com/${REPO}/tar.gz/refs/${REF}"
-printf 'odh install: fetching %s\n' "${REPO}@${REF}"
-curl -fsSL "$URL" -o "$TMPDIR_ODH/src.tgz" || die "could not download $URL (check the ref and your network)"
+URL_BASE="https://codeload.github.com/${REPO}/tar.gz/refs"
+printf 'odh install: fetching %s@%s\n' "${REPO}" "${REF}"
+# Tags and branches live under different refs; try the tag first, since a pinned
+# version is what a repository should vendor.
+if ! curl -fsSL "${URL_BASE}/tags/${REF}" -o "$TMPDIR_ODH/src.tgz" 2>/dev/null; then
+	if ! curl -fsSL "${URL_BASE}/heads/${REF}" -o "$TMPDIR_ODH/src.tgz" 2>/dev/null; then
+		die "could not download ${REPO}@${REF} — check the ref name and your network"
+	fi
+fi
 tar -xzf "$TMPDIR_ODH/src.tgz" -C "$TMPDIR_ODH" || die "could not unpack the archive"
 
 SRC=$(find "$TMPDIR_ODH" -maxdepth 1 -type d -name 'obsidian-dev-harness-*' | head -n 1)
