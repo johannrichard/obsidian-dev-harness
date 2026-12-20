@@ -1,0 +1,39 @@
+name: selftest
+
+# The harness tests itself the way it tells other repos to test: fixtures, real
+# execution, no false greens. A skipped case is not a pass, so this job installs
+# esbuild to make the execution cases run instead of skipping.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  selftest:
+    name: selftest (${{ matrix.os }}, node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        node: ["20", "22"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install esbuild for the execution cases
+        run: npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/deps" esbuild
+
+      - name: Selftest
+        run: node scripts/selftest.mjs --deps "$RUNNER_TEMP/deps/node_modules"
