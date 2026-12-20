@@ -37,8 +37,8 @@ A repo gets the harness one of two ways, neither through npm:
 
 ```bash
 # install into the current repo, pinned or not
-curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply
-ODH_REF=v1.6.0 curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/download/v1.6.0/install.sh | bash -s -- init --apply
+curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/main/install.sh | bash -s -- init --apply
+ODH_REF=v1.6.1 curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/v1.6.1/install.sh | bash -s -- init --apply
 ```
 
 If a repo already carries `npm run harness:audit` but no `.odh/`, the shim at

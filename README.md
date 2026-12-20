@@ -9,13 +9,17 @@ No test framework, no dependency, no npm package.
 [![selftest](https://github.com/johannrichard/obsidian-dev-harness/actions/workflows/selftest.yml/badge.svg?branch=main)](https://github.com/johannrichard/obsidian-dev-harness/actions/workflows/selftest.yml)
 
 ```bash
-curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply
+curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/main/install.sh | bash -s -- init --apply
 ```
 
-The installer is a release asset, not an npm package and not a file on a branch
-that can drift under you. Pin a version with `ODH_REF=v1.6.0`, fetch the script
-for that release with `/releases/download/v1.6.0/install.sh`, and target a
-checkout you are not standing in with `ODH_DIR=/path/to/repo`.
+Pin a version by fetching the script from a tag — a tag never moves, `main` can:
+
+```bash
+ODH_REF=v1.6.1 curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/v1.6.1/install.sh | bash -s -- init --apply
+```
+
+Target a checkout you are not standing in with `ODH_DIR=/path/to/repo`. There is
+no npm package and nothing to `npm install`.
 
 Run it at the root of a plugin repository. It writes:
 

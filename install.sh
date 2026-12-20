@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or run the Obsidian dev harness inside a plugin repository.
 #
-#   curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply
+#   curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/main/install.sh | bash -s -- init --apply
 #   curl -fsSL .../install.sh | bash -s -- audit
 #
 # Nothing is published to npm. This script downloads the repository tarball for a

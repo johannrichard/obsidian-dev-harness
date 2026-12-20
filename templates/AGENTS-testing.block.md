@@ -17,7 +17,7 @@ npm run harness:audit      # is the harness complete and current?
 repository — no npm package, one script:
 
 ```bash
-curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply
+curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/main/install.sh | bash -s -- init --apply
 ```
 
 That vendors the harness into `.odh/` and adds the scripts above. Read

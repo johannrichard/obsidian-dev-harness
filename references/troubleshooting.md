@@ -78,11 +78,11 @@ JS thread, so the call never returns and every later CLI call blocks. There is n
 console capture without it, so console assertions must report themselves
 **skipped**, never passed: an empty buffer proves nothing.
 
-**The curl install fetches the old script.** `raw.githubusercontent.com` serves a
-cached copy for minutes after a push, so a fix to `install.sh` reaches
-`releases/latest/download/install.sh` first and the raw URL last. Point every
-document at the release asset; a pinned release is immutable, which is what an
-installer should be.
+**The curl install fetches the old script.** `raw.githubusercontent.com/<ref>/`
+caches for minutes after a push, so a fix to `install.sh` can lag on `main`. A
+tag ref never changes, which is why a pinned URL (`/v1.6.1/install.sh`) is the
+right form for reproducible installs; release assets 404 after a `--clobber`
+re-upload, so do not depend on them for the installer.
 
 ## Isolation, not restoration
 
