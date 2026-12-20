@@ -7,8 +7,13 @@ through the Obsidian CLI, in a test vault the harness creates and never yours.
 No test framework, no dependency, no npm package.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/main/install.sh | bash -s -- init --apply
+curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply
 ```
+
+The installer is a release asset, not an npm package and not a file on a branch
+that can drift under you. Pin a version with `ODH_REF=v1.6.0`, fetch the script
+for that release with `/releases/download/v1.6.0/install.sh`, and target a
+checkout you are not standing in with `ODH_DIR=/path/to/repo`.
 
 Run it at the root of a plugin repository. It writes:
 

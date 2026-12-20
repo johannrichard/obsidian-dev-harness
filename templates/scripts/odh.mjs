@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import process from "node:process";
 
-const INSTALL = `curl -fsSL https://raw.githubusercontent.com/johannrichard/obsidian-dev-harness/main/install.sh | bash -s -- init --apply`;
+const INSTALL = `curl -fsSL https://github.com/johannrichard/obsidian-dev-harness/releases/latest/download/install.sh | bash -s -- init --apply`;
 const LOCAL = path.join(process.cwd(), ".odh", "harness.mjs");
 const args = process.argv.slice(2);
 
