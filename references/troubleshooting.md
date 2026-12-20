@@ -78,6 +78,12 @@ JS thread, so the call never returns and every later CLI call blocks. There is n
 console capture without it, so console assertions must report themselves
 **skipped**, never passed: an empty buffer proves nothing.
 
+**The curl install fetches the old script.** `raw.githubusercontent.com` serves a
+cached copy for minutes after a push, so a fix to `install.sh` reaches
+`releases/latest/download/install.sh` first and the raw URL last. Point every
+document at the release asset; a pinned release is immutable, which is what an
+installer should be.
+
 ## Isolation, not restoration
 
 The harness has no restore path on purpose: it never writes into a vault it did
