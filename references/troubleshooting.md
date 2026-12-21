@@ -73,10 +73,17 @@ restricted mode: `community-plugins.json` is ignored and the plugin never reache
 wait for the reload it triggers — during that window the CLI knows no commands
 and answers `Command "dev:console" not found`.
 
-**`dev:debug on` freezes the app.** Attaching the debugger pauses the renderer's
-JS thread, so the call never returns and every later CLI call blocks. There is no
-console capture without it, so console assertions must report themselves
-**skipped**, never passed: an empty buffer proves nothing.
+**`dev:console` says "Debugger not attached".** Capture runs only while
+`dev:debug on` holds a CDP session. Attaching does not freeze the app — an
+uncaught async throw while attached leaves `eval` answering in milliseconds —
+so attach before the load you want to observe and detach when the run ends. If
+the command is missing entirely (an older build), report the console checks as
+**skipped**; never let an empty buffer pass for a clean console.
+
+**The console buffer holds the CLI's own traffic.** Every call logs `Received
+CLI command {…}`, and an empty buffer reads `No console messages captured.`
+Both land as unclassified lines and fail a naive assertion; filter them in the
+parser, not in each check.
 
 **The curl install fetches the old script.** `raw.githubusercontent.com/<ref>/`
 caches for minutes after a push, so a fix to `install.sh` can lag on `main`. A

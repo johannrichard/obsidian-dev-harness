@@ -24,16 +24,18 @@ obsidian vaults verbose          # name<TAB>path for every known vault
 
 `dev:console` accepts `clear`, `limit=<n>` and `level=log|warn|error|info|debug`
 and captures nothing until `dev:debug on` runs; before that it prints
-`Error: Debugger not attached.` and still exits 0. Attaching the debugger pauses
-the renderer's JS thread, so the attach call never returns and the next CLI call
-blocks behind it. Treat console capture as an optional capability: probe it,
-budget a short timeout for the attach, and mark the console checks skipped when
-it is not there.
+`Error: Debugger not attached.` and still exits 0. The debugger does not pause
+the app: an uncaught async throw while attached still leaves `eval` answering in
+milliseconds, and capture survives a plugin reload, so attach once before the
+load you care about and read the buffer afterwards. Keep a probe for builds that
+lack the command, and mark the console checks skipped only there.
 
 ```js
-function consoleCaptureAvailable() {
+function enableConsoleCapture() {
+  vaultCli("dev:debug", "on");
   const probe = vaultCli("dev:console", "limit=1").stdout;
-  return !/Debugger not attached|not found/i.test(probe);
+  const ok = !/Debugger not attached|not found|Unknown command/i.test(probe);
+  return { ok, entries: (level) => ok ? parseConsole(vaultCli("dev:console", `level=${level}`, "limit=200").stdout) : [] };
 }
 ```
 

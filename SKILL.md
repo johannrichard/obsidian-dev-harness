@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.6.3
+version: 1.7.0
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -54,8 +54,14 @@ repos ships twice, so cut a release rather than pushing to `main` and hoping:
 
 1. Make and test the change in the skill (selftest green, execution cases not
    skipped).
-2. Mirror into the repository: `scripts/`, `templates/`, `references/`,
-   `SKILL.md`, and `templates/install.sh` → `install.sh`.
+2. Mirror into the repository with the check, not by memory:
+   `node scripts/sync-repo.mjs --check` names every file out of step and exits 1;
+   `node scripts/sync-repo.mjs` copies the skill over the clone. It covers
+   `scripts/`, `templates/`, `references/` and `SKILL.md`; copy
+   `templates/install.sh` → `install.sh` by hand, because the repo needs it at its
+   root. Repo-only files (`README.md`, `LICENSE`, `install.sh`) print as
+   information: the repo may carry what the skill does not need, but it may not
+   lack what the skill has.
 3. Bump `HARNESS_VERSION` in `scripts/harness.mjs` **and** `version` in
    `SKILL.md`. They move together; a repo reports the former in `audit`.
 4. Tag and release, then verify what a stranger gets: install from a **raw tag
@@ -121,7 +127,9 @@ node <skill>/scripts/harness.mjs upgrade --apply   # refresh managed files
   repo had. Method: `references/migrating-e2e.md`.
 - Upgrading a repo past the version it vendored means running **this skill's**
   `harness.mjs`. `npm run harness:upgrade` inside the repo executes the repo's own
-  copy, which is the old version, so new templates never land.
+  copy, which is the old version: it exits 0, prints a success line, and leaves
+  `harnessVersion` in `.obsidian-dev-harness.json` unchanged. Read that field
+  afterwards, not the exit code.
 - `AGENTS.md` is edited only inside `<!-- odh:begin testing vN -->` …
   `<!-- odh:end testing -->`. Everything outside the markers is preserved.
 - CI is installed only when `.github/workflows/` exists, or with `--with-ci`.
@@ -353,10 +361,12 @@ wrong, and monthly otherwise. For one specific session, use the
   restart` (the registry is read only at launch; without it the URI open raises
   a "Vault not found" modal that blocks every later call) and restricted mode
   off (a fresh vault ignores `community-plugins.json`).
-- `dev:console` only captures after `dev:debug on`, and attaching the debugger
-  has been observed to freeze the renderer: the call never returns and every
-  later CLI call blocks. Probe capture before relying on it, and when it is
-  unavailable mark the console checks **skipped**, never passed.
+- `dev:console` only captures after `dev:debug on`. The debugger does **not**
+  pause the renderer: measured on Obsidian 1.13, an uncaught async throw while
+  attached still leaves `eval` answering in milliseconds, and capture survives a
+  plugin reload. Attach before the load you care about, read at the end, detach
+  in `finally`. Probe anyway — an older build may lack the command — and mark
+  the checks **skipped** only when capture is genuinely absent.
 - Console lines arrive as `14:25:39 [ERROR] …`; searching for `Error:` silently
   passes everything. Parse `[LEVEL]` and filter.
 - `dev:console level=debug` returns the entire debug buffer and can stall the
@@ -383,7 +393,17 @@ wrong, and monthly otherwise. For one specific session, use the
 - **Count before you state a number.** File totals, check counts and "nothing is
   committed" are claims: run `git status --porcelain -uall | wc -l` and
   `git log --oneline -3`. A number repeated from earlier in the session is
-  usually stale — the working tree changes under you between turns.
+  usually stale — the working tree changes under you between turns. The same
+  holds for a status line: "the unit suite has one known failure", repeated two
+  turns later, describes a suite you have not run since. Re-run it or drop it.
+- **Name the tree, not "the repo".** Three copies of this text exist: this skill
+  directory (not a git checkout), the clone you publish from, and every consumer
+  repo that vendored `.odh/`. "The repo differs" cannot be acted on;
+  `johannrichard/obsidian-dev-harness` or a path can.
+- **Grep a word, not a sentence.** Markdown wraps, so checking a phrase such as
+  `not rebuilt without your say-so` returns no match on a file that contains it
+  across a line break. Search one unbroken token before concluding that a sync,
+  a copy or a publish failed.
 - **A green suite on a developer machine proves less than it looks.** Anything
   that reads app state — the Obsidian registry, a vault root under `$HOME` —
   passes locally and fails on a clean runner. Keep cleanup and inspection

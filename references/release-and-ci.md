@@ -6,9 +6,11 @@ machine that has never run Obsidian.
 ## The two artefacts
 
 The skill directory and the public repository are the same files. A change ships
-twice, so the repository is the release and the skill follows it: mirror
-`scripts/`, `templates/`, `references/`, `SKILL.md`, and `templates/install.sh`
-→ `install.sh` at the root.
+twice, so the repository is the release and the skill follows it. Mirror with the
+script rather than by hand — `node scripts/sync-repo.mjs` copies every file the
+skill has, and `--check` names the ones that differ — then copy
+`templates/install.sh` → `install.sh` at the repo root, the one file the script
+leaves alone because it lives under a different name there.
 
 `HARNESS_VERSION` in `scripts/harness.mjs` and `version` in `SKILL.md` move
 together. Installed repos report the former from `audit`; the skill frontmatter
@@ -36,8 +38,9 @@ first, then the branch, since a repository should vendor a version.
 
 1. Change and test in the skill: `node scripts/selftest.mjs --deps <node_modules>`
    green, execution cases not skipped.
-2. Mirror into the repository and read the diff — the mirror is where `SKILL.md`,
-   templates and `install.sh` drift apart.
+2. Mirror into the repository (`node scripts/sync-repo.mjs`, then
+   `templates/install.sh` → `install.sh`) and read the diff — the mirror is where
+   `SKILL.md`, templates and `install.sh` drift apart.
 3. Bump `HARNESS_VERSION` and the skill `version`; commit; tag `vX.Y.Z`; push the
    tag; `gh release create vX.Y.Z`.
 4. Prove it as a stranger would, in a **fresh** throwaway fixture plugin repo

@@ -106,7 +106,8 @@ bugs, and each one is documented with its symptom in
 2. the fresh vault is in restricted mode, so the plugin never loads;
 3. registering the vault does not reach the running app, so the switch raises a
    blocking dialog;
-4. attaching the debugger freezes the renderer, so console capture is unusable;
+4. a console assertion reads the CLI's own debug traffic (`Received CLI command
+   {…}`, `No console messages captured.`) and fails on it;
 5. a modal from an earlier check leaks into the next one.
 
 Work through them one at a time and re-run. Each costs minutes to diagnose and
@@ -129,8 +130,8 @@ script with an implicit sequence.
 
 ## When a capability is missing, skip
 
-Porting exposes checks that cannot run on every machine — console capture with a
-frozen debugger, a DOM hook a newer build renamed, a network assertion without
+Porting exposes checks that cannot run on every machine — a `dev:console` an
+older build lacks, a DOM hook a newer build renamed, a network assertion without
 `--network`. Report them through `ctx.skip(reason)`: the runner lists them as
 skipped and keeps them out of the pass count. A check that quietly returns on an
 empty buffer is a false green, and false greens are the only thing this harness
