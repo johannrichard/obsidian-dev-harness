@@ -467,6 +467,25 @@ try {
 		assert(/extend/i.test(text), "contributors are told to extend both files");
 	});
 
+	await test("a non-ASCII source path still counts as source", async () => {
+		const dir = await makeRepo("gate-unicode", workdir);
+		const installed = run(["init", "--apply", "--root", dir]);
+		equal(installed.code, 0, `init failed\n${installed.stdout}\n${installed.stderr}`);
+		const git = (args) => spawnSync("git", ["-c", "user.email=t@example.com", "-c", "user.name=T", ...args], { cwd: dir, encoding: "utf8" });
+		git(["init", "-q"]);
+		git(["add", "-A"]);
+		git(["commit", "-qm", "base"]);
+		const base = git(["rev-parse", "HEAD"]).stdout.trim();
+		await writeFile(path.join(dir, "src", "café.ts"), "export const greeting = \"café\";\n");
+		git(["add", "-A"]);
+		git(["commit", "-qm", "add café"]);
+
+		const result = spawnSync(process.execPath, ["scripts/check-pr-tests.mjs", base], { cwd: dir, encoding: "utf8" });
+		equal(result.status, 1, `a non-ASCII source path must fail the gate\n${result.stdout}\n${result.stderr}`);
+		assert(/café\.ts/.test(result.stderr), `the changed file must be named\n${result.stderr}`);
+		await rm(dir, { recursive: true, force: true });
+	});
+
 	group("vault ownership");
 
 	// Ownership, not containment, decides whether a directory may be replaced:

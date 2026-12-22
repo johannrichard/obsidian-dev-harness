@@ -111,6 +111,12 @@ repos ships twice, so cut a release rather than pushing to `main` and hoping:
 6. `curl` the tag URL and compare its size with the repo file — a mismatch means
    the tag was cut before the last edit.
 
+A turn that began from a background delegation result **cannot** push or create a
+release: the approval guard refuses remote writes in unattended turns. Commit and
+tag locally, commit the consumer repos' upgrades locally, then say plainly that
+the push and the release wait for the user's next turn. Do not retry the push
+through another command or tool, and do not describe the release as shipped.
+
 Install is `curl`, never npm, and the URL is a **raw tag ref**. Do **not** serve
 the installer from a release asset: an asset re-uploaded with `--clobber` returns
 404 at `releases/latest/download/…` while the API still reports it uploaded and
@@ -382,10 +388,26 @@ that later authorises its deletion. `reset --config` removes `.obsidian`, which
 holds the marker, so it writes a fresh one back; without that the vault it
 leaves behind can never be destroyed by the tool. A build that no longer ships
 `styles.css` removes the installed copy, or a reused vault tests the previous
-build's CSS. Still unenforced at v1.9.5: a failure path must not destroy a
-persistent vault — when `open` fails mid-setup the runner destroys the bench it
-was reusing, and cleanup sits behind a CLI call that can hang. Treat both as
-defects to fix, not behaviour to document.
+build's CSS.
+
+**A failed setup keeps what it did not create.** When the run dies between
+`create` and its first check — a timed-out `open`, a rejected configuration read
+before `create` even ran — the setup handler must not call `destroy --force`. In
+persistent mode that is the developer's bench, seeded notes and settings
+included; keep it, retry `open` once, print where it is and that
+`--destroy-vault` removes it, then rethrow. For an ephemeral vault, attempt
+`destroy` **without** `--force` and pass `--force` only when this run created the
+vault: the marker still lets a half-created vault be cleaned up, while a
+directory the run never created survives. Do not gate the attempt on a
+`created` flag alone — `create` can die mid-way and leave a registered vault
+that flag would never remove.
+
+**Cleanup runs step by step, each under its own guard.** A `finally` block whose
+first statement is a CLI call that can hang (`plugin:reload`) skips everything
+after it: the debugger stays attached to the user's app and an ephemeral vault
+stays registered. Wrap every step (`plugin:reload`, the `dev:*` clears,
+`dev:debug off`, the vault destroy) in its own try/catch, report the failed step
+with its label, and let the run's own exit code stand.
 
 **Seed content so the vault looks like the Sandbox.** `e2e.seed` copies the
 *notes and attachments* of another vault — read-only, never its `.obsidian`, so
