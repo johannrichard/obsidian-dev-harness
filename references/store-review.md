@@ -129,6 +129,14 @@ reason you can name.
   information"* while linting the config itself. Put the `projectService` block
   where it covers everything, and add the config file to
   `allowDefaultProject`.
+- **Ignoring `.odh` can un-ignore the repo's own Node scripts.** A config that
+  excluded `'*.js'` and `'*.mjs'` was hiding `rollup.config.mjs` and
+  `deploy-local.mjs` by accident; replacing those wildcards with `'.odh'` and
+  `'scripts'` makes `eslint .` abort with *"was not found by the project
+  service"* for each one, and the message names the fix only vaguely. List the
+  root scripts explicitly (`'rollup.config.mjs'`, `'deploy-local.mjs'`, the
+  esbuild config) rather than by extension, so generated or vendored `.mjs`
+  under `.odh/` stays ignored.
 - **Restricted disables are errors, not preferences.**
   `eslint-comments/no-restricted-disable` forbids suppressing
   `obsidianmd/prefer-active-doc` and `@typescript-eslint/no-deprecated`. Replace

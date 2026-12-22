@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.8.0
+version: 1.9.1
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -160,6 +160,20 @@ reads the artifact list back before reporting success. `--dry-run` prints the
 exact `gh` invocation. Details and the preview's limits:
 `references/work-records.md`.
 
+The comment fallback fires only when `gh pr-artifact` is missing. If the
+extension is installed but `gh pr-artifact publish` prints `failed … Not Found`
+(the Pull request artifacts feature preview is off for the GitHub account),
+`record` reports a failed publish and posts nothing. Run `gh pr-artifact publish
+<pr> --name <kind> --body-file <file>` directly to confirm the cause, then
+enable the preview and retry, or post the saved body as a PR comment (`gh pr
+comment <pr> --body-file <file>`) and say which route was used. Keep the body
+files until one route succeeds.
+
+Switching an existing repo from `files` to `artifacts`: publish the spec, key
+tests, and verification first, then delete `docs/` (records plus `docs/README.md`)
+and update the repository-specific notes in `AGENTS.md` and `CONTRIBUTING.md`
+that still point at `docs/`; the managed block only replaces itself.
+
 ### 2. Plan, then apply
 
 ```bash
@@ -176,7 +190,12 @@ node <skill>/scripts/harness.mjs upgrade --apply   # refresh managed files
 - The harness **never** overwrites files it does not own: an extended
   `tests/mocks/obsidian.ts`, a hand-written test, or an e2e runner without a
   header is reported as "present but not harness-managed". Pass `--force` only
-  when the user explicitly wants the shipped version instead.
+  when the user explicitly wants the shipped version instead, and name the files
+  first: `--force` is not scoped to header files. It overwrites every unmanaged
+  piece, so it replaces a repo's own `.github/workflows/pr-tests.yml` and
+  `scripts/check-pr-tests.mjs` with the generic templates, losing its branch
+  triggers and action versions. If that happened, `git checkout -- <paths>`
+  restores them, then re-run `upgrade --apply` without `--force`.
 - A repo that already has a harness is not empty. Expect "present but not
   harness-managed" on mature projects, where the local harness usually has
   **more** checks than these templates (extra e2e assertions, a stricter gate).
@@ -202,6 +221,11 @@ node <skill>/scripts/harness.mjs upgrade --apply   # refresh managed files
   `build.artifactDir` when the bundle sits at the repo root. Repos with a dev
   sandbox vault set `e2e.seed: "sandbox"`. Checklist:
   `references/consumer-repo-adoption.md`.
+- `upgrade --apply` re-detects and rewrites the state file too. In a clean
+  worktree the built, gitignored `main.js` is absent, so detection falls back to
+  the default `build` for `build.artifactDir`; a rollup plugin that writes
+  `main.js` at the repository root must be set back to `.` after every upgrade,
+  and the unit suite rerun.
 
 ### 2b. Local mode: when the repo must stay clean
 
@@ -259,9 +283,11 @@ approve the key-test mapping, watch the failing test, then implement.
 The harness installs no test framework, and it assumes the plugin already has
 `esbuild`. A repo built by rollup or tsc alone has none: add it with
 `npm i -D esbuild` before the first `npm run test:unit`, or the runner stops
-with a setup error. If the repo's `package.json` uses non-default indentation,
-npm rewrites the whole file at two spaces; restore the original indent so the
-diff shows only the added dependency.
+with a setup error. Check `git diff --stat` after any install: an action that
+adds one line must not touch a hundred. A `package.json` that comes back
+re-indented means the writer re-serialised the file instead of inserting into
+it, and a diff larger than the change is a defect to fix in the harness, not
+formatting taste to repair by hand in every repo.
 
 ## Vault lifecycle: test vaults only, never yours
 
@@ -503,6 +529,24 @@ wrong, and monthly otherwise. For one specific session, use the
   over the repo's `.odh/templates/`: `upgrade` refreshes the installed scripts
   from the skill but leaves the vendored template tree alone unless `copy-self`
   happens to fire.
+- **A block marker must outrank the one already installed, not merely the last
+  template's.** `replace-block` compares numbers. Bump the shipped marker
+  forward (v6 → v7); never to a value another commit already shipped. Two
+  sessions bumping one counter land on the same number, the comparison reports
+  "current", and the new body reaches no repo that already sits at it — the
+  upgrade prints success while `AGENTS.md` keeps the old policy. Read the
+  installed marker in the consumer (`grep -n 'odh:begin testing' AGENTS.md`)
+  before choosing the next number, and after upgrading grep that file for a
+  phrase from the new body.
+- **A clone can be ahead of the skill, not only behind it.** Another session may
+  have pushed straight to the repository: `git push` then fails with "fetch
+  first" while the skill still lacks that work. Resolve it in the clone; copying
+  the skill over the repo would delete the newer text. `git fetch && git rebase
+  origin/main`, expect conflicts only on the version lines, keep both bodies,
+  then copy the clone back into the skill (`rsync -a --exclude .git --exclude
+  README.md --exclude LICENSE --exclude install.sh --exclude .github <clone>/
+  <skill>/`) and confirm `sync-repo.mjs --check` says "in step". Commit what the
+  merge changed.
 - **After bumping an `@odh:template … v<n>` header, fix the selftest that pins
   it.** `scripts/selftest.mjs` asserts the new marker after an upgrade (the
   runner check greps for `… v<n>` and fails with "runner replaced with v<old>").
@@ -544,7 +588,14 @@ wrong, and monthly otherwise. For one specific session, use the
   nothing else, so the suite fails in bulk with `ReferenceError: createEl is not
   defined` and looks like a broken plugin. Assign `globalThis.activeDocument`,
   `createEl` and `createFragment` (optional callback) wherever a test builds a
-  DOM, then rerun before believing the failure list. Full migration order:
+  DOM, then rerun before believing the failure list. Where a plugin builds a
+  fragment and its text nodes from different documents (`new DocumentFragment()`
+  from the main window with `activeDocument.createTextNode`), the append throws
+  inside a render and the app stops answering CLI calls: e2e fails on an
+  unrelated check with `eval did not answer within 60s`, and the failing check
+  moves between runs. Build the fragment and its nodes from one document
+  (`const doc = activeDocument;` then `doc.createDocumentFragment()` and
+  `doc.createTextNode`) and the stalls stop. Full migration order:
   `references/store-review.md`.
 - **A vendored `.odh/` breaks `eslint .` in repos with a typed flat config.**
   obsidianmd rules demand type information and fail on the `.mjs` templates
