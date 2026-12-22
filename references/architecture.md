@@ -89,8 +89,9 @@ test passes review because the diff *looks* finished. Waivable by a maintainer
 label (`skip-test-check`) for pure refactors, docs and config.
 
 The gate is a floor, not a ceiling: a bad test plus the gate is still a bad
-change, which is why the TDD policy puts human review on the *failing test*, not
-on the final diff.
+change. That is why the policy puts human approval on the spec and the key-test
+mapping before code, and on the failing test before implementation, not on the
+final diff alone.
 
 ## Cost model
 

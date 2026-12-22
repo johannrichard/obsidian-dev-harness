@@ -236,6 +236,7 @@ try {
 			".obsidian-dev-harness.json",
 			"AGENTS.md",
 			"CONTRIBUTING.md",
+			"docs/README.md",
 		]) {
 			assert(await exists(path.join(bare, file)), `missing ${file}`);
 		}
@@ -263,6 +264,11 @@ try {
 		assert(text.includes("<!-- odh:begin testing v"), "begin marker");
 		assert(text.includes("<!-- odh:end testing -->"), "end marker");
 		assert(text.includes("Test-driven development"), "policy text present");
+		assert(text.includes("Specification and approval gates"), "gate policy present");
+		assert(text.includes("Gate 1"), "spec gate named");
+		assert(text.includes("Gate 2"), "key-test gate named");
+		assert(text.includes("docs/specs/"), "spec record path named");
+		assert(text.includes("docs/verification/"), "verification record path named");
 		// The writing anchor is policy, not decoration: without the skill name and
 		// its source an agent in this repo cannot find or install it.
 		assert(text.includes("writing-clearly-and-concisely"), "writing skill anchored");

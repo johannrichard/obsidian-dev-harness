@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.7.1
+version: 1.7.2
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -14,9 +14,9 @@ metadata:
 
 Give an existing Obsidian plugin repo a two-layer test harness that AI-assisted
 work can be trusted against: headless unit tests, live-app e2e against a
-disposable vault, a CI gate that refuses untested source changes, and a TDD
-policy in `AGENTS.md`. Works on a repo with no tests and on a repo that already
-has a harness (it upgrades only what it owns).
+disposable vault, a CI gate that refuses untested source changes, and a two-gate
+specification and TDD policy in `AGENTS.md`. Works on a repo with no tests and on
+a repo that already has a harness (it upgrades only what it owns).
 
 ## When to use
 
@@ -53,23 +53,37 @@ The skill and the public repository are the same files. A change that ships into
 repos ships twice, so cut a release rather than pushing to `main` and hoping:
 
 1. Make and test the change in the skill (selftest green, execution cases not
-   skipped).
+   skipped). Edit the skill copy under `~/.hermes/skills/obsidian-dev-harness`
+   first; a fresh clone can lag it. Run
+   `node scripts/sync-repo.mjs --check <clone>` before editing so drift is
+   visible and treated as part of the change.
 2. Mirror into the repository with the check, not by memory:
    `node scripts/sync-repo.mjs --check` names every file out of step and exits 1;
    `node scripts/sync-repo.mjs` copies the skill over the clone. It covers
    `scripts/`, `templates/`, `references/` and `SKILL.md`; copy
    `templates/install.sh` → `install.sh` by hand, because the repo needs it at its
    root. Repo-only files (`README.md`, `LICENSE`, `install.sh`) print as
-   information: the repo may carry what the skill does not need, but it may not
-   lack what the skill has.
+   information: edit them in the clone after the sync, because the skill does
+   not carry them and may not lack what the skill has. A new create-once piece
+   needs three edits: the template file, an entry in `TEMPLATES` in
+   `scripts/harness.mjs` (mode `missing`), and its path in the selftest
+   `apply installs every piece` list. A changed `AGENTS-testing.block.md` bumps
+   its `odh:begin testing v<n>` marker; a changed managed script bumps its
+   `@odh:template ... v<n>` header.
 3. Bump `HARNESS_VERSION` in `scripts/harness.mjs` **and** `version` in
-   `SKILL.md`. They move together; a repo reports the former in `audit`.
-4. Tag and release, then verify what a stranger gets: install from a **raw tag
+   `SKILL.md`. They move together; a repo reports the former in `audit`. Write
+   commit messages in Conventional Commits form with a GitHub-style emoji
+   (`feat: :sparkles: ...`, `fix: :bug: ...`, `docs: :memo: ...`,
+   `chore: :wrench: ...`), one purpose per commit.
+4. Run the selftest from the clone with real execution:
+   `node scripts/selftest.mjs --deps <existing-repo>/node_modules`. Without
+   `--deps`, execution cases report `SKIP` and prove nothing new.
+5. Tag and release, then verify what a stranger gets: install from a **raw tag
    URL** (the pinned form above) into a fresh throwaway fixture plugin repo, then
    delete `.odh/` and run `node scripts/odh.mjs audit --fetch` to prove the
    self-heal path. A fixture built from an older copy carries an older shim and
    cannot test the new URL.
-5. `curl` the tag URL and compare its size with the repo file — a mismatch means
+6. `curl` the tag URL and compare its size with the repo file — a mismatch means
    the tag was cut before the last edit.
 
 Install is `curl`, never npm, and the URL is a **raw tag ref**. Do **not** serve
@@ -167,9 +181,9 @@ timeouts.
 
 ### 4. Hand over the policy
 
-Point the user at the `## Testing` section now in `AGENTS.md` and at
-`CONTRIBUTING.md`. Explain the one rule that matters: the failing test is
-written (and reviewed) before the implementation.
+Point the user at the `## Testing` section now in `AGENTS.md`, at
+`CONTRIBUTING.md`, and at `docs/README.md`. Explain the order: approve the spec,
+approve the key-test mapping, watch the failing test, then implement.
 
 ## What gets installed
 
@@ -183,7 +197,8 @@ written (and reviewed) before the implementation.
 | `scripts/odh-vault.mjs` | managed | disposable vaults for e2e (see below) |
 | `scripts/check-pr-tests.mjs` | managed | fails source changes without tests |
 | `.github/workflows/pr-tests.yml` | managed, opt-in | unit suite + the gate on every PR |
-| `AGENTS.md` block | managed block | TDD policy and harness commands |
+| `AGENTS.md` block | managed block | two-gate spec and TDD policy, harness commands |
+| `docs/README.md` | create-once | work-record layout: specs, plans, verification |
 | `.obsidian-dev-harness.json` | state | plugin id, build script, vault, CI prefixes |
 
 The harness installs no test framework and adds no dependency: it uses
@@ -281,12 +296,13 @@ Trade-offs, registry mechanics and platform notes: `references/pristine-vaults.m
   Obsidian SecretStorage values.
 - **Write like Strunk.** Every generated file is prose somebody reads: the
   `AGENTS.md` block, `CONTRIBUTING.md`, gate and runner messages, your PR
-  comment. Active voice, positive form, no needless words, concrete nouns
-  (`references/writing.md`, rules from
-  `elements-of-style:writing-clearly-and-concisely`). A failure message states
-  what broke and what to do; it never apologises and never says "something went
-  wrong". The managed block carries the same rule into every repo, with the
-  source named — `obra/the-elements-of-style`, skill
+  comment. Load `elements-of-style:writing-clearly-and-concisely` before
+  drafting or copyediting template text; it is not auto-injected. Active voice,
+  positive form, no needless words, concrete nouns (`references/writing.md`,
+  rules from `elements-of-style:writing-clearly-and-concisely`). A failure
+  message states what broke and what to do; it never apologises and never says
+  "something went wrong". The managed block carries the same rule into every
+  repo, with the source named — `obra/the-elements-of-style`, skill
   `skills/writing-clearly-and-concisely`, Strunk 1918 — and a vendoring command
   for agents whose repo has no skill loader.
 - **Announce the vault switch before `test:e2e`.** Obsidian is a single app
@@ -338,11 +354,23 @@ wrong, and monthly otherwise. For one specific session, use the
 
 ## Pitfalls
 
-- **One Obsidian, one run at a time.** The app is a single instance, so two e2e
-  runs overlap in it and the second stalls: `obsidian eval did not answer within
-  60s (app busy?)`, or a check that reads a modal another run opened. An ad-hoc
-  probe in a throwaway fixture counts as a run — finish it and clean up its vault
-  before starting the repo's suite, or you will debug a phantom regression.
+- **Carry repo-specific policy back into the templates.** When a consumer repo
+  tightens the managed Testing block or adds a rule outside it that narrows the
+  block, move the general wording into `templates/AGENTS-testing.block.md` (bump
+  its `v<n>` marker), update `templates/CONTRIBUTING.md` and
+  `templates/docs/README.md`, add selftest assertions, bump `HARNESS_VERSION` and
+  the skill version, then upgrade the consumer with this skill's
+  `harness.mjs upgrade --apply`. Delete the repo-side override paragraph once the
+  block carries the rule; it goes stale as soon as the next upgrade replaces the
+  block.
+- **A shared checkout can switch branches under you.** Parallel Hermes sessions
+  work in the same repository; check `git branch --show-current && git status
+  --short` before editing. If HEAD moved or a merge is in progress, never edit
+  the conflicted tree: create a worktree from the branch the task started on
+  (`git worktree add ../<task>-wt -b <branch> <base>`), symlink `node_modules`
+  from the original checkout so the unit runner still works, and report the
+  worktree path and branch.
+- **One Obsidian, one run at a time.** The app is a single instance, so two e2e runs overlap in it and the second stalls: `obsidian eval did not answer within 60s (app busy?)`, or a check that reads a modal another run opened. An ad-hoc probe in a throwaway fixture counts as a run — finish it and clean up its vault before starting the repo's suite, or you will debug a phantom regression. When the timeout lands on a different check in each rerun and no other run is active, bring the app to the front (`open -a Obsidian`) and rerun before bisecting the change; a timeout that repeats on the same check is worth debugging.
 - **An interactive branch needs a real pty to be tested.** `script -q /dev/null cmd`
   gives the child a pty but does not deliver piped stdin to its `read`: the run
   echoes the line, the read times out, and the code takes its no-answer path. A

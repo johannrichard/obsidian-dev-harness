@@ -32,7 +32,8 @@ Run it at the root of a plugin repository. It writes:
 | `tests/mocks/obsidian.ts` | the `obsidian` module, enough of it to unit-test logic |
 | `tests/e2e/run-obsidian-cli.mjs` | the live runner; drop `checks/*.mjs` beside it |
 | `.odh/harness.mjs` | the harness itself, vendored and versioned |
-| `AGENTS.md` | a managed block: commands, TDD policy, vault rules, writing rules |
+| `AGENTS.md` | a managed block: commands, two-gate spec and TDD policy, vault rules, writing rules |
+| `docs/README.md` | the work-record layout: specs, plans and verification |
 | `.obsidian-dev-harness.json` | detected state: plugin id, build script, vault mode |
 
 Then:
@@ -85,8 +86,8 @@ race that corrupts silently. Your vaults are read for nothing and touched never.
 
 `SKILL.md` is written for agents; point yours at it, or install the directory as a
 skill. The `AGENTS.md` block this harness writes states the rules an agent must
-follow: test first, verify by running, leave the bench standing, write like
-Strunk.
+follow: approve the spec and the key-test mapping, write the test first, verify
+by running, leave the bench standing, write like Strunk.
 
 ## License
 

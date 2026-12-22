@@ -38,7 +38,9 @@ is worth knowing which parts carry evidence.
 
 - Two-layer split and the TDD policy wording — from BRAT's `AGENTS.md`
   `## Testing`, which itself came from the user's instruction that a human
-  review the failing test before implementation.
+  review the failing test before implementation. The specification and key-test
+  gates follow the same repository's later workflow (`docs/specs/`,
+  `docs/plans/`, `docs/verification/`).
 - Sandbox safety rules (name check, `realpath`, read-then-write restore, restore
   in `finally`) — from an incident where a probe build overwrote the sandbox's
   real plugin and had to be restored byte-for-byte.
