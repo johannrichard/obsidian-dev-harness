@@ -467,6 +467,80 @@ try {
 		assert(/extend/i.test(text), "contributors are told to extend both files");
 	});
 
+	group("vault ownership");
+
+	// Ownership, not containment, decides whether a directory may be replaced:
+	// a real vault can sit under a vault root the user pointed at, and the
+	// marker is what distinguishes the harness's own from theirs.
+	const OWN_ROOT = path.join(workdir, "owner-vaults");
+	const OWN_BUILD = path.join(workdir, "owner-build");
+	await mkdir(OWN_BUILD, { recursive: true });
+	await writeFile(path.join(OWN_BUILD, "main.js"), "/* owned bundle */\n");
+	await writeFile(path.join(OWN_BUILD, "manifest.json"), JSON.stringify(MANIFEST));
+	const odhOwn = (args) =>
+		spawnSync(process.execPath, ["scripts/odh-vault.mjs", ...args], {
+			cwd: bare,
+			encoding: "utf8",
+			env: { ...process.env, ODH_VAULT_ROOT: OWN_ROOT },
+		});
+
+	await test("refuses to replace a directory it did not create", async () => {
+		const dir = path.join(OWN_ROOT, "someones-vault");
+		await mkdir(dir, { recursive: true });
+		await writeFile(path.join(dir, "notes.md"), "a note that must survive\n");
+
+		const refused = odhOwn(["create", "--name", "someones-vault", "--plugin", "sample-plugin", "--artifact", OWN_BUILD, "--no-register"]);
+		equal(refused.status, 2, `an unmarked directory must be refused\n${refused.stdout}\n${refused.stderr}`);
+		assert(/not a harness test vault/.test(refused.stderr), `the refusal must name the marker\n${refused.stderr}`);
+		assert(await exists(path.join(dir, "notes.md")), "the user's note was deleted");
+
+		const forced = odhOwn(["create", "--name", "someones-vault", "--plugin", "sample-plugin", "--artifact", OWN_BUILD, "--no-register", "--force"]);
+		equal(forced.status, 0, `--force must still allow replacing it\n${forced.stderr}`);
+		assert(!(await exists(path.join(dir, "notes.md"))), "--force did not replace the directory");
+		assert(await exists(path.join(dir, ".obsidian", "odh-test-vault.json")), "the replacement is not marked as ours");
+	});
+
+	await test("reuse does not adopt a directory it did not create", async () => {
+		const dir = path.join(OWN_ROOT, "not-ours-today");
+		await mkdir(dir, { recursive: true });
+		await writeFile(path.join(dir, "journal.md"), "kept\n");
+
+		const result = odhOwn(["create", "--name", "not-ours-today", "--plugin", "sample-plugin", "--artifact", OWN_BUILD, "--no-register", "--reuse"]);
+		equal(result.status, 2, `reuse must not claim an unmarked directory\n${result.stderr}`);
+		assert(!(await exists(path.join(dir, ".obsidian", "odh-test-vault.json"))), "a marker was written into a directory the harness did not create");
+		assert(await exists(path.join(dir, "journal.md")), "the user's file was touched");
+	});
+
+	await test("reset --config leaves the vault managed", async () => {
+		const created = odhOwn(["create", "--name", "managed-one", "--plugin", "sample-plugin", "--artifact", OWN_BUILD, "--no-register"]);
+		equal(created.status, 0, `create failed\n${created.stderr}`);
+		const reset = odhOwn(["reset", "--name", "managed-one", "--config"]);
+		equal(reset.status, 0, `reset --config failed\n${reset.stderr}`);
+		const dir = path.join(OWN_ROOT, "managed-one");
+		assert(await exists(path.join(dir, ".obsidian", "odh-test-vault.json")), "the marker was destroyed, so the vault can never be removed again");
+		const destroyed = odhOwn(["destroy", "--name", "managed-one"]);
+		equal(destroyed.status, 0, `destroy after reset failed\n${destroyed.stderr}`);
+		assert(!(await exists(dir)), "the vault was not removed");
+	});
+
+	await test("a build without styles.css removes the installed stylesheet", async () => {
+		const artifacts = path.join(workdir, "css-build");
+		await mkdir(artifacts, { recursive: true });
+		await writeFile(path.join(artifacts, "main.js"), "/* bundle */\n");
+		await writeFile(path.join(artifacts, "manifest.json"), JSON.stringify(MANIFEST));
+		await writeFile(path.join(artifacts, "styles.css"), ".stale { color: red }\n");
+
+		const first = odhOwn(["create", "--name", "css-vault", "--plugin", "sample-plugin", "--artifact", artifacts, "--no-register"]);
+		equal(first.status, 0, `create failed\n${first.stderr}`);
+		const installed = path.join(OWN_ROOT, "css-vault", ".obsidian", "plugins", "sample-plugin", "styles.css");
+		assert(await exists(installed), "the stylesheet was not installed from the build");
+
+		await rm(path.join(artifacts, "styles.css"));
+		const second = odhOwn(["create", "--name", "css-vault", "--plugin", "sample-plugin", "--artifact", artifacts, "--no-register", "--reuse"]);
+		equal(second.status, 0, `reuse failed\n${second.stderr}`);
+		assert(!(await exists(installed)), "a stylesheet the build no longer ships is still installed");
+	});
+
 	group("PR test gate");
 
 	await test("fails when source changes without tests", async () => {

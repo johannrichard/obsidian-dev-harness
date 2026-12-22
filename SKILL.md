@@ -362,6 +362,17 @@ never read for mutation and never deregistered.
 `--reset content|config|all` re-baselines a persistent vault (notes out /
 settings in / both, and `all` deregisters and deletes).
 
+**Ownership is asserted before every delete, in every command that writes.**
+The marker rule is stated here as intent, so check the code enforces it: a
+`create` without `--reuse` is the one path that can remove a directory before
+reading the marker, and `--reuse` must not write a marker into a directory it
+did not create, because the marker then authorises the later deletion.
+`--reset config` removes `.obsidian`, which holds the marker, so it must write a
+fresh one back or the vault it leaves behind can never be destroyed by the tool.
+A failure path never destroys a persistent vault: when `open` fails, remove only
+what that run created — the bench, its seeded notes and its `data.json` are not
+rollback material.
+
 **Seed content so the vault looks like the Sandbox.** `e2e.seed` copies the
 *notes and attachments* of another vault — read-only, never its `.obsidian`, so
 plugins, themes, workspace and caches stay behind:
@@ -549,6 +560,22 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
   every test bundle. Run `npm run test:unit` in the new worktree before
   committing: a test written on the feature branch can assume a source shape
   the base lacks, so adapt the helper to the base contract there.
+- **A harness-only managed block is dead code.** `init` and `upgrade` refuse a
+  repository without `manifest.json`, so this repository cannot install a block
+  into itself and no engine would ever rewrite one. Its own policy belongs in a
+  plain `AGENTS.md` at the root; a `templates/*.block.md` written for the harness
+  alone sits unread and invites a later session to keep it in step with the
+  plugin block for nobody. Check which mechanism the repository can actually
+  receive before writing the file.
+- **Green comes from registrations, not from text that looks like a test.**
+  Matching `\btest|it\s*[.(]` against the bundle passes a file that merely
+  mentions them, and a passing `node --test` on a file that registered nothing
+  completes the false green. Count registrations instead: a custom `node --test`
+  reporter writes the number of `test:enqueue` events of type `test` to a file,
+  the runner reads it after the process exits, and fewer than 1 fails the run.
+  The first enqueue for a file can be the file itself, so pass over the first
+  event before counting, then prove the edge with a fixture whose only test sits
+  inside a `describe`.
 - **A rejected push means another session owns that branch now.** Consumer repos
   are shared too: `git push` failing with "fetch first" is the norm on a branch
   someone else pushed to mid-task, and it can happen several times as the other
@@ -623,6 +650,13 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
   copy/restore, and files written by read-then-write to keep hardlinks.
 - esbuild drops unused TS imports, so a "test" file with no `node:test` import
   bundles to nothing and `node --test` calls that file a pass.
+- **A missing-import bundle hides the other RED tests, and `--filter` does not
+  narrow by name.** `scripts/run-unit-tests.mjs` resolves the `--filter` value
+  as a path before comparing, so `--filter <name>` matches no relative file and
+  reports "no test files found"; and a bundle that fails to resolve a
+  not-yet-created module exits the run before later bundles report. To confirm
+  the behavioural RED tests beside such a file, move it aside for one run, read
+  the remaining failures, then restore it.
 - **The unit runner needs a `require` shim for CommonJS dependencies.** esbuild
   emits an ESM bundle; when a test reaches a plugin dependency that is CommonJS
   (nunjucks, spacetime), Node throws `Dynamic require of "events" is not
