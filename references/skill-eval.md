@@ -13,7 +13,7 @@ node scripts/selftest.mjs --keep                            # inspect fixtures
 ```
 
 `--deps` points at any `node_modules` containing `esbuild` (a plugin repo's own
-`node_modules` is fine — it is symlinked, not copied). Without it, the four
+`node_modules` is fine — it is symlinked, not copied). Without it, the seven
 execution cases report **SKIP**, and the summary prints that skips are not
 passes.
 
@@ -25,7 +25,7 @@ passes.
 | audit | required vs optional gaps, exit codes |
 | init | dry run writes nothing; apply installs everything; `package.json` scripts added without touching existing ones; state file; AGENTS markers; idempotency (second apply = zero writes, no `.odh-bak`) |
 | upgrade | outdated managed file detected, replaced with a backup; developer-owned mock and tests untouched; AGENTS block appended without losing hand-written content; no duplicate blocks |
-| generated harness executes | the produced runner runs the fixture tests green; a failing test turns it red; a bundle with no tests fails loudly; an unresolvable import fails loudly |
+| generated harness executes | the produced runner runs the fixture tests green; a failing test turns it red; text filters match filenames; colliding paths stay distinct; test-like text and empty bundles fail; an unresolvable import fails loudly |
 | generated files are structurally sound | each generated `.mjs` parses; e2e carries its guards (vault refusal, realpath, console parsing, restore) |
 | PR test gate | fails source-only change, passes with a test, passes on waiver label, ignores docs |
 | ephemeral / persistent vault | vault created under the harness root (never in the repo); exactly one plugin, no themes; marker written; seed copies content but never `.obsidian`; persistent reuse keeps accumulated data; `reset --content` wipes notes and keeps config; a lookalike directory without the marker is refused by open/reset/destroy; `--no-register` leaves the user's Obsidian untouched; destroy removes the vault |

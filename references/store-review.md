@@ -139,11 +139,19 @@ reason you can name.
   under `.odh/` stays ignored.
 - **Restricted disables are errors, not preferences.**
   `eslint-comments/no-restricted-disable` forbids suppressing
-  `obsidianmd/prefer-active-doc` and `@typescript-eslint/no-deprecated`. Replace
-  the API. Where a deprecated field must still be read (a migration), cast once
-  to a local legacy type (`const legacy = settings as unknown as { token?: string }`)
-  and comment that this is the only code allowed to touch it, instead of a block
-  of disable comments.
+  `obsidianmd/prefer-active-doc`, `obsidianmd/ui/sentence-case` and
+  `@typescript-eslint/no-deprecated`, and `eslint-comments/require-description`
+  reports any bare directive as undescribed, so the two rules together make an
+  inherited disable block fail twice. Remove the directive and fix what it hid:
+  sentence case is literal (`'Built-in filters documentation'`,
+  `'Documentation in the wiki'`, `'Template preview (error):'`). A product name
+  the rule would restyle belongs in the rule's `brands` list, not in a disable —
+  a hostname counts (`brands: ["Readwise", "Obsidian", "readwise.io"]`), which
+  is how a displayed URL keeps its own spelling. Where a deprecated field must
+  still be read (a migration), cast once to a local legacy type
+  (`const legacy = settings as unknown as { token?: string }`) and comment that
+  this is the only code allowed to touch it, instead of a block of disable
+  comments.
 - **Chained lint scripts are fine.** `lint` → `lint:biome && lint:eslint`
   satisfies the root-`eslint .` rule as long as one `lint*` script runs it; a
   check that only reads `scripts.lint` reports a false gap.

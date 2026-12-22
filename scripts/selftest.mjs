@@ -303,7 +303,7 @@ try {
 		const out = run(["upgrade", "--apply"], { cwd: partial });
 		equal(out.code, 0, `upgrade exit code\n${out.stdout}\n${out.stderr}`);
 		const runner = await readFile(path.join(partial, "scripts", "run-unit-tests.mjs"), "utf8");
-		assert(/@odh:template scripts\/run-unit-tests\.mjs v2/.test(runner), "runner replaced with v2");
+		assert(/@odh:template scripts\/run-unit-tests\.mjs v3/.test(runner), "runner replaced with v3");
 		const backups = await readdir(path.join(partial, ".odh", "backup")).catch(() => []);
 		assert(
 			backups.some((name) => name.startsWith("run-unit-tests.mjs.")),
@@ -356,6 +356,55 @@ try {
 			await rm(path.join(bare, "tests", "unit", "zz-failing.test.ts"), { force: true });
 		});
 
+		await test("filename filter matches raw test paths", async () => {
+			const settings = path.join(bare, "tests", "unit", "settings.test.ts");
+			await writeFile(
+				settings,
+				'import { test } from "node:test";\nimport { strict as assert } from "node:assert";\ntest("settings filter", () => { assert.equal(1, 1); });\n',
+			);
+			try {
+				const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs", "--filter", "settings"], { cwd: bare, encoding: "utf8" });
+				equal(result.status, 0, `text filter must run the matching file\n${result.stdout}\n${result.stderr}`);
+				assert(result.stdout.includes("settings filter"), "the matching test ran");
+				assert(!result.stdout.includes("requestUrl dispatches"), "non-matching tests did not run");
+			} finally {
+				await rm(settings, { force: true });
+			}
+		});
+
+		await test("colliding test paths execute as distinct bundles", async () => {
+			const nested = path.join(bare, "tests", "unit", "group");
+			await mkdir(nested, { recursive: true });
+			try {
+				await writeFile(
+					path.join(nested, "example.test.ts"),
+					'import { test } from "node:test";\nimport { strict as assert } from "node:assert";\ntest("colliding failure", () => { assert.equal(1, 2); });\n',
+				);
+				await writeFile(
+					path.join(bare, "tests", "unit", "group-example.test.ts"),
+					'import { test } from "node:test";\ntest("colliding replacement", () => {});\n',
+				);
+				const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs"], { cwd: bare, encoding: "utf8" });
+				assert(result.status !== 0, "a suite overwritten by a colliding bundle path must not disappear");
+				assert((result.stdout + result.stderr).includes("colliding failure"), "both colliding paths executed");
+			} finally {
+				await rm(nested, { recursive: true, force: true });
+				await rm(path.join(bare, "tests", "unit", "group-example.test.ts"), { force: true });
+			}
+		});
+
+		await test("test-like text does not count as a registered test", async () => {
+			const testlike = path.join(bare, "tests", "unit", "zz-testlike.test.ts");
+			await writeFile(testlike, 'import "node:test";\nconsole.log(/x/.test("x"));\n');
+			try {
+				const result = spawnSync(process.execPath, ["scripts/run-unit-tests.mjs"], { cwd: bare, encoding: "utf8" });
+				assert(result.status !== 0, "a file with no test registrations must exit non-zero");
+				assert(/registers no tests/.test(result.stdout + result.stderr), "explains the empty suite");
+			} finally {
+				await rm(testlike, { force: true });
+			}
+		});
+
 		await test("a test file that registers no tests fails loudly", async () => {
 			// esbuild drops an unused TS import, so this file bundles to nothing
 			// and `node --test` would report it as a passing file. That is a
@@ -380,6 +429,9 @@ try {
 	} else {
 		skip("generated unit runner runs the fixture tests green", "no --deps with esbuild");
 		skip("generated unit runner reports red instead of a false green", "no --deps with esbuild");
+		skip("filename filter matches raw test paths", "no --deps with esbuild");
+		skip("colliding test paths execute as distinct bundles", "no --deps with esbuild");
+		skip("test-like text does not count as a registered test", "no --deps with esbuild");
 		skip("a test file that registers no tests fails loudly", "no --deps with esbuild");
 		skip("an unresolvable import fails loudly", "no --deps with esbuild");
 	}
@@ -405,6 +457,14 @@ try {
 		const text = await readFile(path.join(bare, "scripts", "run-unit-tests.mjs"), "utf8");
 		assert(text.includes("alias: { obsidian: mockPath }"), "alias present");
 		assert(text.includes("--test"), "node:test runner used");
+	});
+
+	await test("create-once test files remain contributor-editable", async () => {
+		const text = await readFile(path.join(bare, "CONTRIBUTING.md"), "utf8");
+		assert(/create-once/i.test(text), "create-once ownership is explained");
+		assert(text.includes("`tests/mocks/obsidian.ts`"), "the create-once mock is named");
+		assert(text.includes("`tests/unit/harness.test.ts`"), "the create-once sample test is named");
+		assert(/extend/i.test(text), "contributors are told to extend both files");
 	});
 
 	group("PR test gate");

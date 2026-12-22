@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.9.1
+version: 1.9.4
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -52,6 +52,25 @@ If a repo already carries `npm run harness:audit` but no `.odh/`, the shim at
 `node scripts/odh.mjs audit --fetch` installs and reruns in one step. Use the
 skill's own scripts (`scripts/harness.mjs`) only when working offline or before
 a release.
+
+## Working on the harness itself
+
+`AGENTS.md` at the repository root is authoritative for the harness itself. It
+applies the plugin policy's Gate 1, Gate 2, SC, KT, RED stop and verification
+record, and adds no second definition of those terms.
+`templates/AGENTS-testing.block.md` remains authoritative for plugin repos.
+
+The harness repository has no `manifest.json`, so `harness init` and
+`harness upgrade` refuse to run in it and no managed block can be installed for
+it. Policy changes go straight into `AGENTS.md`.
+
+The harness has two test layers. `scripts/selftest.mjs` builds throwaway plugin
+repos and runs the CLI against them. Template tests install the template into a
+fixture and assert the resulting files or execute the installed copy. A named
+selftest case is a KT. A template change is a behaviour change: give it an SC
+and a test that fails first. Publish the spec and key-test mapping on the issue
+and the verification record on the pull request, pinned to the tested commit.
+`CONTRIBUTING.md` carries the contributor workflow.
 
 ## Publishing a release
 
@@ -160,14 +179,32 @@ reads the artifact list back before reporting success. `--dry-run` prints the
 exact `gh` invocation. Details and the preview's limits:
 `references/work-records.md`.
 
+A dry run describes this machine, not an ideal one: it probes for
+`gh-pr-artifact` before choosing a route, so on a bare `gh` it prints the comment
+fallback even when the host supports artifacts. Read it as "what would happen
+now", and install the extension before concluding the route is unavailable.
+
 The comment fallback fires only when `gh pr-artifact` is missing. If the
-extension is installed but `gh pr-artifact publish` prints `failed … Not Found`
-(the Pull request artifacts feature preview is off for the GitHub account),
-`record` reports a failed publish and posts nothing. Run `gh pr-artifact publish
-<pr> --name <kind> --body-file <file>` directly to confirm the cause, then
-enable the preview and retry, or post the saved body as a PR comment (`gh pr
-comment <pr> --body-file <file>`) and say which route was used. Keep the body
-files until one route succeeds.
+extension is installed but `gh pr-artifact publish` prints `failed … Not Found`,
+check which repository `gh` resolved before blaming the preview:
+`gh repo view --json nameWithOwner`. A clone that keeps a template or fork
+remote (for example an `upstream` pointing at the sample plugin) resolves to
+that repository, so a numbered call hits a repo that has no such PR. Pass
+`-R <owner>/<repo>` to the `gh` command, and export
+`GH_REPO=<owner>/<repo>` for `harness record`, which takes no repo flag. When
+the repository is right, `Not Found` does mean the Pull request artifacts
+feature preview is off for the GitHub account: `record` reports a failed
+publish and posts nothing. Run `gh pr-artifact publish <pr> --name <kind>
+--body-file <file>` directly to confirm, then enable the preview and retry, or
+post the saved body as a PR comment (`gh pr comment <pr> --body-file <file>`)
+and say which route was used. Keep the body files until one route succeeds.
+
+A verification record pinned to the tested commit shows under
+`gh pr-artifact list <pr> --commit all`, not in the default list once a newer
+commit becomes the PR head. The read-back warning `gh reported success but
+"<name>" is not in the pull request's artifact list` therefore means the
+artifact exists for the older commit; republish it pinned to the new head after
+re-running the checks there.
 
 Switching an existing repo from `files` to `artifacts`: publish the spec, key
 tests, and verification first, then delete `docs/` (records plus `docs/README.md`)
@@ -287,7 +324,12 @@ with a setup error. Check `git diff --stat` after any install: an action that
 adds one line must not touch a hundred. A `package.json` that comes back
 re-indented means the writer re-serialised the file instead of inserting into
 it, and a diff larger than the change is a defect to fix in the harness, not
-formatting taste to repair by hand in every repo.
+formatting taste to repair by hand in every repo. That writer must locate the
+`scripts` object by **brace matching**, not by a regex: a pattern anchored on
+`\n}` runs past the closing brace of a single-line object, and a rewrite built
+from that capture silently deletes the entry written a moment earlier — the run
+reports success and one script is missing. Parse the result before writing it,
+and assert in the selftest that a pre-existing key survives.
 
 ## Vault lifecycle: test vaults only, never yours
 
@@ -374,7 +416,9 @@ Trade-offs, registry mechanics and platform notes: `references/pristine-vaults.m
   live under the harness root and carry `.obsidian/odh-test-vault.json`; anything
   else is refused, with no override.
 - **Never edit a managed file by hand.** Add e2e assertions in
-  `tests/e2e/checks/*.mjs`; add unit tests in `tests/unit/`.
+  `tests/e2e/checks/*.mjs`; add unit tests in `tests/unit/`. The create-once
+  `tests/mocks/obsidian.ts` and `tests/unit/harness.test.ts` carry provenance
+  headers but are meant to be extended; upgrades leave them alone.
 - **No false greens.** A test file that registers no tests, a bundle that fails,
   or a suite that cannot start must exit non-zero. If you skip a check, say so.
 - **Secrets stay out.** Fixtures use dummy tokens; never read or write real
@@ -417,6 +461,14 @@ the constraint, the definition of done and the return shape. A child's summary i
 a claim until you verify it yourself, and never ask the route that produced a
 claim to verify it.
 
+Template and policy work is the exception to "cheap first": the user asks for a
+**strong** route for it, because a sentence written into
+`templates/AGENTS-testing.block.md` ships into every adopting repo and is read
+by people who cannot see how it was produced. Send the drafting to `analyst` and
+the paired test-and-fix work to `coding`, name the route in your report, and
+review both outputs yourself — a strong route's brief still needs paths, the
+current marker version and the no-push constraint.
+
 ## Keeping the skill current
 
 Learnings live in past sessions, not in this file. Sweep them deliberately —
@@ -436,6 +488,40 @@ a reason. Procedure and cadence: `references/forensics.md`.
 Run it before touching a template, after any engagement where something went
 wrong, and monthly otherwise. For one specific session, use the
 `session-history-forensics` skill — this is the sweep, that is the microscope.
+
+## Harvesting a review into issues
+
+A review of a **consumer** PR is a defect list for this repository: the reviewer
+read the vendored `.odh/` and the templates, not the plugin. Bring it home, one
+issue per finding, before fixing anything.
+
+```bash
+gh api repos/<owner>/<repo>/pulls/<n>/comments --paginate \
+  --jq '.[] | {path, line, user: .user.login, body: (.body|.[0:200])}'
+gh api repos/<owner>/<repo>/pulls/<n>/reviews
+gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts here
+```
+
+- **Zero comments is an answer, not a prompt to guess.** All three empty means
+  the review has not run, or it is still a **pending** review, which is visible
+  only to its author and to none of the endpoints above. Say what you checked and
+  ask which PR or repository it is; never write issues from what a review of
+  that kind usually says. An unpublished guess is indistinguishable from a
+  fabricated finding once it is in the tracker.
+- `gh` prints `hint:` lines to stdout when a PR has nothing to show. Pass
+  `--jq` and read JSON rather than trusting the visual output.
+- The finding's own words are the issue body: file and line, severity, the
+  quoted detail, and the comment's `html_url` as the backlink. Strip the bot's
+  provenance marker, its icon tags and the "follow-up prompt" block; keep the
+  reasoning.
+- Label them so the backlog stays countable (`gh label create coderabbit`), and
+  create them in the repository that owns the code — a finding about
+  `templates/scripts/odh-vault.mjs` belongs here, not on the consumer's PR. Read
+  each `gh issue create` exit status, and count the URLs you got back.
+- `analyst` drafts the documentation findings; `coding` takes the ones with a
+  reproducible test. Neither pushes, and neither result is a rule yet: a review
+  finding becomes a rule only after a test fails for the stated reason and then
+  passes.
 
 ## Pitfalls
 
@@ -463,6 +549,25 @@ wrong, and monthly otherwise. For one specific session, use the
   every test bundle. Run `npm run test:unit` in the new worktree before
   committing: a test written on the feature branch can assume a source shape
   the base lacks, so adapt the helper to the base contract there.
+- **A rejected push means another session owns that branch now.** Consumer repos
+  are shared too: `git push` failing with "fetch first" is the norm on a branch
+  someone else pushed to mid-task, and it can happen several times as the other
+  session bumps the harness version. First inspect `git log HEAD..origin/<branch>
+  --stat`. If the new commits do not touch your files, `git fetch && git rebase
+  origin/<branch>` is enough. If they rewrite the same files you have
+  uncommitted edits in (state file, AGENTS notes, records), do not fight the
+  rebase: save your unique edits, `git reset --hard origin/<branch>`, reapply
+  only what the remote lacks, then rerun the gates. Never force-push over the
+  other session's work. Re-run `test:unit`, `tsc --noEmit`, lint before quoting
+  any number, and `git fetch` again right before push: the head you tested may
+  already be behind. A suite result from before the sync describes a tree that
+  no longer exists.
+- **A tag can ship a file that was truncated, and the release still looks
+  healthy.** Before telling anyone to pin a version, read the artifact at the
+  tag (`gh api repos/<owner>/<repo>/contents/<path>?ref=<tag> --jq .size`, or
+  `git show <tag>:<path> | wc -l`): a 0-byte harness script installs nothing and
+  fails only at the consumer. Delete or supersede such a release rather than
+  leaving it pinnable.
 - **One Obsidian, one run at a time.** The app is a single instance, so two e2e runs overlap in it and the second stalls: `obsidian eval did not answer within 60s (app busy?)`, or a check that reads a modal another run opened. An ad-hoc probe in a throwaway fixture counts as a run — finish it and clean up its vault before starting the repo's suite, or you will debug a phantom regression. When the timeout lands on a different check in each rerun and no other run is active, bring the app to the front (`open -a Obsidian`) and rerun before bisecting the change; a timeout that repeats on the same check is worth debugging.
 - **An interactive branch needs a real pty to be tested.** `script -q /dev/null cmd`
   gives the child a pty but does not deliver piped stdin to its `read`: the run
@@ -540,7 +645,11 @@ wrong, and monthly otherwise. For one specific session, use the
   phrase from the new body.
 - **A clone can be ahead of the skill, not only behind it.** Another session may
   have pushed straight to the repository: `git push` then fails with "fetch
-  first" while the skill still lacks that work. Resolve it in the clone; copying
+  first" while the skill still lacks that work. `sync-repo.mjs --check` compares
+  the skill with the **local clone**, not with `origin`, so a stale clone reports
+  "in step" while the repository has moved by two releases — `git fetch` in the
+  clone (and compare with `origin/main`) before trusting either answer. Resolve
+  the divergence in the clone; copying
   the skill over the repo would delete the newer text. `git fetch && git rebase
   origin/main`, expect conflicts only on the version lines, keep both bodies,
   then copy the clone back into the skill (`rsync -a --exclude .git --exclude
@@ -605,9 +714,17 @@ wrong, and monthly otherwise. For one specific session, use the
 - **Import mock-only helpers from the mock path, not from `"obsidian"`.** A
   test that imports `__hasNotice` or `__registerRequestUrlHandler` from
   `"obsidian"` runs (the runner aliases the specifier) but fails `tsc --noEmit`
-  with "has no exported member". Import them from `../mocks/obsidian`; the
-  alias and the relative path resolve to one module, so the shared state still
-  works and the types stay real. The shipped `harness.test.ts` does the former.
+  with "has no exported member". The alias exists only inside esbuild: `tsc`
+  resolves the real package, so declare the helpers instead of rewriting every
+  import. A `tests/types/obsidian-mock.d.ts` that opens `declare module
+  "obsidian" { … }` (with `import type { RequestUrlParam, RequestUrlResponse }
+  from "obsidian"` above it, so the file is a module) types them for the tests
+  and adds no code. Do this when the repo keeps the shipped `harness.test.ts`,
+  which imports from `"obsidian"` by design; a file you own can instead import
+  from `../mocks/obsidian`, and both resolve to one module, so the shared state
+  still works. Either way, add a `typecheck` script (`tsc --noEmit`) — without
+  one the repo never runs `tsc`, the editor redlines are the only signal, and
+  the harness audit reports the missing script as a gap for a reason.
 - **Extend the Obsidian mock when bundling names a missing export.** The
   template mock covers what its smoke test needs, not the plugin's whole API
   surface. Add real behaviour for the gap (`parseYaml` / `stringifyYaml` via the
