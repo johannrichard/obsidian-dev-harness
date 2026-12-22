@@ -38,6 +38,14 @@ table. Route by *what the task needs*, not by how important it feels.
 
 ## Brief template
 
+Write shell and code snippets in a brief with a plain placeholder such as
+`<plugin-id>`, never a brace token like the shell form of a variable name: the
+delegation call rejects a brief that looks like it holds an unexpanded template
+marker, and you lose the round trip. A child cannot ask what you meant, so add a
+tie-breaker for ambiguity — "if this is unclear, choose the behaviour that cannot
+delete a user's data and say what you chose" — instead of leaving the decision
+silent.
+
 ```
 Goal:        one sentence, outcome-shaped
 Context:     repo path, current state, what was already tried, the constraint

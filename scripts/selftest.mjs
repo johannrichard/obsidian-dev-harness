@@ -1074,6 +1074,21 @@ process.exit(0);
 		skip("advances the watermark, and --dry-run does not", "sqlite3 not on PATH");
 	}
 
+	await test("upgrade keeps the artifact directory the repo configured", async () => {
+		const dir = await makeRepo("keep-artifact", workdir);
+		equal(run(["init", "--apply", "--root", dir]).code, 0, "init failed");
+		const statePath = path.join(dir, ".obsidian-dev-harness.json");
+		const state = JSON.parse(await readFile(statePath, "utf8"));
+		state.build.artifactDir = ".";
+		state.build.script = "build:prod";
+		await writeFile(statePath, `${JSON.stringify(state, null, 2)}\n`);
+
+		const out = run(["upgrade", "--apply", "--root", dir]);
+		equal(out.code, 0, `upgrade failed\n${out.stdout}\n${out.stderr}`);
+		const after = JSON.parse(await readFile(statePath, "utf8"));
+		equal(after.build.artifactDir, ".", "upgrade replaced the configured artifact directory with the detected default");
+	});
+
 	group("local mode");
 
 	const localRepo = path.join(workdir, "local-repo");
@@ -1099,6 +1114,18 @@ process.exit(0);
 		const state = JSON.parse(await readFile(path.join(ws, "harness.json"), "utf8"));
 		equal(state.mode, "local", "mode recorded as local");
 		equal(state.repoRoot, await realpath(localRepo), "repo root recorded");
+	});
+
+	await test("a second local run keeps the mock the developer extended", async () => {
+		const ws = path.join(localWsRoot, "local-plugin");
+		const mock = path.join(ws, "tests", "mocks", "obsidian.ts");
+		const before = await readFile(mock, "utf8");
+		await writeFile(mock, `${before}\nexport const __developerExtension = true;\n`);
+
+		const again = localRun(["local"]);
+		equal(again.status, 0, `second local run failed\n${again.stdout}\n${again.stderr}`);
+		const after = await readFile(mock, "utf8");
+		assert(after.includes("__developerExtension"), "the second run replaced the mock the developer had extended");
 	});
 
 	await test("the workspace runner tests the plugin through @plugin/*", async () => {

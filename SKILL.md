@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.9.6
+version: 1.9.8
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -580,6 +580,21 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
 
 ## Pitfalls
 
+- **A fix in a template is not a fix in a repo that has its own copy.** `upgrade`
+  replaces only files carrying an `@odh:template` header, so a repo adopted
+  before the template existed keeps its unmanaged `scripts/check-pr-tests.mjs`
+  or e2e runner untouched: the upgrade prints success, the file is not even
+  listed, and the defect lives on in that repo. After fixing a shipped script,
+  run `grep -L '@odh:template' <repo>/scripts/*.mjs` and the same over `tests/`
+  in every consumer, and patch the identical defect in each copy it names. A
+  silent skip is indistinguishable from a clean upgrade.
+- **A path filter that reads git without `-z` never sees a non-ASCII file.**
+  `git diff --name-only` quotes any path holding bytes outside ASCII, so
+  `src/café.ts` arrives as `"src/caf\303\251.ts"` and a `startsWith("src/")`
+  test is false: the PR gate prints "no product source changes" and exits 0 on
+  a change it never examined. Pass `-z` and split on `\0` in every script that
+  classifies changed files, and prove it with a fixture repo whose only change
+  is a committed `src/café.ts`.
 - **Carry repo-specific policy back into the templates.** When a consumer repo
   tightens the managed Testing block or adds a rule outside it that narrows the
   block, move the general wording into `templates/AGENTS-testing.block.md` (bump
@@ -759,7 +774,11 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
   `git log --oneline -3`. A number repeated from earlier in the session is
   usually stale — the working tree changes under you between turns. The same
   holds for a status line: "the unit suite has one known failure", repeated two
-  turns later, describes a suite you have not run since. Re-run it or drop it.
+  turns later,  describes a suite you have not run since. Re-run it or drop it. Quote the
+  suite total from the unit runner's own `N bundle(s) green (M passed)` line:
+  `node:test` also prints a per-file `ℹ pass N`, and that number is one bundle,
+  not the suite — read as the total it understates a 57-test repo as 16, and the
+  figure then propagates into release notes.
 - **Name the tree, not "the repo".** Three copies of this text exist: this skill
   directory (not a git checkout), the clone you publish from, and every consumer
   repo that vendored `.odh/`. "The repo differs" cannot be acted on;
@@ -847,7 +866,12 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
   script named `gh` to `PATH` — answering `repo view`, printing canned JSON for
   `api`, appending its argv to a log — lets a selftest assert the call shape (a
   create versus `--method PATCH`, the comment id, the number of calls) with no
-  network and no token. Assert on the log, not on the exit code.
+  network and no token. Assert on the log, not on the exit code. The same
+  technique reaches the e2e runner's failure paths without a live app: put a
+  fake `obsidian` first on `PATH` and in `OBSIDIAN_CLI`, let it succeed for
+  `create`/`destroy` and fail or hang for `open` or `plugin:reload`, then assert
+  on what survives — the seeded note still present, the ephemeral vault gone —
+  never on a private helper.
 
 More: `references/troubleshooting.md`.
 
