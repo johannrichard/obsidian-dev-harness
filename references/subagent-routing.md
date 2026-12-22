@@ -82,3 +82,14 @@ A subagent summary is a self-report, not a fact. Before you repeat it:
 
 If you cannot check it, say "reported by the subagent, unverified" — do not launder
 a claim into a result.
+
+**Read the whole summary, including the footnote that contradicts the headline.**
+A child can open with "completed", list its files, and only at the end report that
+a write was refused or blocked — the run is not done, and the missing file is the
+one that carries the policy. Look for a "could not", "blocked" or "needs
+approval" line before you repeat the success. The reverse also happens: a child
+edits prose, a later edit of yours changes the wording its new assertion pins
+(`create-once` versus `Create-once`), and the suite goes red after the child was
+verified green. Run the suite yourself after every touch, and when an assertion
+fails on capitalisation or phrasing, make the assertion tolerant rather than
+bending the prose to match a test.

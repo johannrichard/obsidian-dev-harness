@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.9.8
+version: 1.9.11
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -275,11 +275,15 @@ node <skill>/scripts/harness.mjs upgrade --apply   # refresh managed files
   `build.artifactDir` when the bundle sits at the repo root. Repos with a dev
   sandbox vault set `e2e.seed: "sandbox"`. Checklist:
   `references/consumer-repo-adoption.md`.
-- `upgrade --apply` re-detects and rewrites the state file too. In a clean
-  worktree the built, gitignored `main.js` is absent, so detection falls back to
-  the default `build` for `build.artifactDir`; a rollup plugin that writes
-  `main.js` at the repository root must be set back to `.` after every upgrade,
-  and the unit suite rerun.
+- `upgrade --apply` rewrites the state file, but the values already recorded win
+  over detection: `build.script` and `build.artifactDir` keep what the repository
+  set, and detection fills only a field the file has none for. Detection reads a
+  clean worktree badly — the gitignored `main.js` is absent — which is why the
+  order is configured, then detected, then default, and why it reads a rollup
+  `output.file` or `output.dir` instead of assuming esbuild. A state file an
+  older upgrade already rewrote to `build` does not heal itself: set
+  `build.artifactDir` back by hand, run `upgrade --apply`, and confirm it stayed
+  where you put it. Read that field, not the exit code, after any upgrade.
 
 ### 2b. Local mode: when the repo must stay clean
 
@@ -292,7 +296,10 @@ Use it when the project has not agreed to test scaffolding, when you are working
 on a clone you do not own, or when a PR should contain only the feature. Nothing
 is written into the repository — the harness lives under
 `…/Application Support/obsidian-dev-harness/workspaces/<plugin-id>/` and tests
-import the plugin through `@plugin/*`. Details: `references/local-mode.md`.
+import the plugin through `@plugin/*`. A second `local` run refreshes the
+managed scripts and leaves the mock and the example check alone: they are
+written once, so whatever the developer added to them survives. Details:
+`references/local-mode.md`.
 
 ### 3. Verify for real
 
@@ -710,7 +717,12 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
 - `ODH_TRACE=1` prints every CLI call and its duration. When a run stalls, that
   trace names the step — reach for it before re-running with more patience.
 - `eval` prints `=> <value>`; a missing marker means the eval failed.
-- Settings tabs and APIs register asynchronously — poll, never fixed-sleep.
+- Settings tabs, commands and APIs register asynchronously — poll, never
+  fixed-sleep. `obsidian commands filter=<id>` answers with **nothing**
+  immediately after `plugin:reload` and with the full list about a second later,
+  so a check that lists commands once fails on a plugin that loaded fine; wrap it
+  in `ctx.poll(...)` until the expected ids appear, and say in the failure
+  message what was missing rather than that the plugin is broken.
 - A plugin dir symlinked to `build/` must be resolved with `realpath` before
   copy/restore, and files written by read-then-write to keep hardlinks.
 - esbuild drops unused TS imports, so a "test" file with no `node:test` import

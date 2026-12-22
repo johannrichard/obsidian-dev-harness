@@ -1100,6 +1100,54 @@ process.exit(0);
 		equal(state.build.artifactDir, ".", "a rollup repository that builds into the root must not be recorded as building into build/");
 	});
 
+	group("deploy and workflow");
+
+	// A failed reload is silent today: the copy succeeds, deploy exits 0, and the
+	// next test run inspects the previous bundle still held in memory.
+	{
+		const deployRepo = path.join(workdir, "deploy-repo");
+		const vault = path.join(workdir, "DeployVault");
+		const fakeBin = path.join(workdir, "fake-obsidian");
+		await mkdir(path.join(deployRepo, "build"), { recursive: true });
+		await mkdir(path.join(vault, ".obsidian", "plugins"), { recursive: true });
+		await writeFile(path.join(deployRepo, "manifest.json"), JSON.stringify(MANIFEST));
+		await writeFile(path.join(deployRepo, "package.json"), JSON.stringify({ name: "d", scripts: { build: "true" } }));
+		await writeFile(path.join(deployRepo, "build", "main.js"), "/* bundle */\n");
+		await writeFile(path.join(deployRepo, "build", "manifest.json"), JSON.stringify(MANIFEST));
+		await mkdir(fakeBin, { recursive: true });
+		const fakeCli = path.join(fakeBin, "obsidian");
+		await writeFile(
+			fakeCli,
+			`#!${process.execPath}
+const args = process.argv.slice(2).join(" ");
+if (args.includes("info=path")) { process.stdout.write("=> ${vault}\\n"); process.exit(0); }
+if (args.includes("plugins:enabled")) { process.stdout.write("sample-plugin\	1.2.3\\n"); process.exit(0); }
+if (args.includes("plugin:reload")) { process.stderr.write("Error: plugin not found\\n"); process.exit(7); }
+process.exit(0);
+`,
+		);
+		await import("node:fs/promises").then(({ chmod }) => chmod(fakeCli, 0o755));
+		const deployEnv = { ...process.env, OBSIDIAN_CLI: fakeCli };
+
+		await test("a failed reload makes deploy exit nonzero and says so", async () => {
+			const result = spawnSync(process.execPath, [HARNESS, "deploy", "--vault", "DeployVault", "--root", deployRepo], {
+				encoding: "utf8",
+				env: deployEnv,
+			});
+			equal(result.status, 1, `a failed reload must not exit 0\n${result.stdout}\n${result.stderr}`);
+			assert(/plugin:reload failed/.test(result.stderr), `the failure must be named\n${result.stderr}`);
+			assert(/already in|nothing was rolled back/.test(result.stderr), `the message must say the files were copied\n${result.stderr}`);
+			assert(!/^reloaded$/m.test(result.stdout), `deploy must not claim success\n${result.stdout}`);
+		});
+	}
+
+	await test("the gate reruns when a waiver label changes", async () => {
+		const workflow = await readFile(path.join(SKILL_DIR, "templates", ".github/workflows/pr-tests.yml"), "utf8");
+		assert(/types:\s*\[[^\]]*labeled/.test(workflow), "the workflow must run on `labeled` so a waiver applies without a new push");
+		assert(/types:\s*\[[^\]]*unlabeled/.test(workflow), "the workflow must run on `unlabeled` so a withdrawn waiver is re-checked");
+		assert(/types:\s*\[[^\]]*opened/.test(workflow), "the existing activity types must stay");
+	});
+
 	group("local mode");
 
 	const localRepo = path.join(workdir, "local-repo");
