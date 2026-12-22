@@ -16,6 +16,8 @@ broke (unit tests for code that only works when Obsidian is running).
 | Toggle clicks persisting to `data.json` and surviving reload | e2e | crosses three subsystems at once |
 | Protocol handler (`obsidian://…`) pre-filling a modal | e2e | app-level entry point |
 | Cross-reload state, onunload cleanup | e2e | lifecycle is the app's |
+| Locale key parity across translation files | unit | reads the locale modules; catches a missing key even when CI skips typecheck |
+| Hard-coded UI text in DOM or settings code | unit | scans source; catches text that never reached the translation table |
 
 ## Layer 1 — unit (headless)
 
@@ -53,6 +55,30 @@ them; the runner imports every module there and runs `checks: [{ name, run }]`.
 
 Why a disposable vault: see `pristine-vaults.md`. Short version — the built-in
 Sandbox is a normal vault that accumulates plugins and never really resets.
+
+## Text and translation guards
+
+A plugin that translates its UI needs two unit tests, because a type check is
+not a CI gate by itself:
+
+1. **Locale key parity.** Flatten every locale module and compare its keys to
+   the English module. Assert that no key is missing or extra, that every value
+   has the English value's type, and that no string is empty. A
+   `satisfies LocaleStrings` annotation catches the same missing key during
+   `tsc --noEmit`, but the PR workflow runs typecheck only if its steps say so;
+   the unit suite runs on every PR.
+2. **Hard-coded UI text.** Scan `src/**/*.ts` for string literals in the
+   properties that render UI text: `text:`, `setText`, `setName`, `setDesc`,
+   `setPlaceholder`, `setButtonText`, `setTooltip`, and `setTitle`. Ignore
+   template literals whose static parts contain no letters (they compose
+   translated fragments), and allowlist proper names and code tokens such as
+   author names or `manifest.json`. Keep the allowlist short; a UI label belongs
+   in the locale files, not in the allowlist.
+
+Both tests fail with the offending key or `file:line` literal, so the fix is
+mechanical. Scope the scanner to the rendering APIs the plugin uses rather than
+every string in `src/`: error logs, command ids, and storage keys are not UI
+copy.
 
 ## The CI gate
 

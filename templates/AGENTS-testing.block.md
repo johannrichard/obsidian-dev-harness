@@ -1,4 +1,4 @@
-<!-- odh:begin testing v4 -->
+<!-- odh:begin testing v5 -->
 ## Testing
 
 Two layers, no test framework. Unit tests run headless in Node; UI and
@@ -34,6 +34,10 @@ That vendors the harness into `.odh/` and adds the scripts above. Read
 - Test logic here: parsing, sorting, filtering, migrations, settings mutation,
   URL/release selection, error mapping, state transitions. Assert on observable
   behaviour, never on private helpers or mock internals.
+- When the plugin translates its UI, add unit tests for locale key parity and
+  for hard-coded UI text. Typecheck alone catches a missing key only in CI steps
+  that run it; these tests run under `npm run test:unit` on every pull request.
+  See `references/architecture.md#text-and-translation-guards` for the pattern.
 - Stub the network with `__registerRequestUrlHandler`. An unstubbed request
   throws on purpose — a test that silently hits the network is a test bug.
 

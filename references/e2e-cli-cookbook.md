@@ -39,6 +39,35 @@ function enableConsoleCapture() {
 }
 ```
 
+`dev:errors` is the other channel, and it needs **no** debugger: uncaught
+exceptions and unhandled rejections land there with a stack, so "the plugin
+loads without errors" holds even when `dev:console` is missing. It does not
+record `console.error` calls — those reach `dev:console` only — so neither
+channel replaces the other.
+
+The buffer carries the CLI's own traffic (`Received CLI command {…}`) and an
+empty read answers `No console messages captured.` Filter both in the parser,
+not in each assertion: as unclassified lines they fail a check that should have
+passed, which reads as a plugin defect.
+
+## Probe a capability claim before designing around it
+
+A note saying "the debugger freezes the app" is a hypothesis with a shelf life,
+and building around it silently deletes coverage. Settle it with three commands
+and a stopwatch:
+
+```bash
+obsidian dev:debug on                                  # the suspected culprit
+time obsidian eval code="'alive'"                        # does the app still answer?
+obsidian eval code="setTimeout(function(){ throw new Error('probe') }, 100)" \
+  && sleep 1 && obsidian dev:errors && time obsidian eval code="'alive'"
+```
+
+If `eval` answers in milliseconds after the throw, the debugger observes without
+pausing and the capability is usable. Record the build version and the measured
+numbers in the note that carries the claim, so the next agent inherits evidence
+instead of a belief.
+
 ## Vault lifecycle commands
 
 The CLI cannot create a vault and has no `vault:open`. What it does have:
@@ -100,6 +129,28 @@ const active = await poll(
 evalJs(`app.setting.activeTab.display(); 'ok'`);
 const rows = evalJs(`app.setting.activeTab.containerEl.querySelectorAll('.setting-item').length`);
 ```
+
+**Declarative (1.13+) tabs: `display()` is the wrong drive.** Calling
+`display()` renders the legacy fallback; a check written that way never touches
+`getSettingDefinitions()`. To assert the declarative root, open the tab and call
+`update()` instead (it re-renders from the definitions and restores declarative
+content after any earlier `display()`):
+
+```js
+ctx.evalJs(`app.setting.open(); app.setting.openTabById('${ctx.pluginId}'); 'ok'`);
+await ctx.sleep(300);
+ctx.evalJs(`(function(){ var t = app.setting.activeTab; if (typeof t.update === 'function') t.update(); return 'ok'; })()`);
+// then read: .setting-item.mod-toggle, .setting-item-heading, .mod-navigable,
+// .mod-navigable .setting-item-value
+```
+
+Synthetic `click` / `pointerdown` / `keydown Enter` on a `.mod-navigable` page
+row does not navigate; assert the entries and their counts on the root, and
+leave page content to the slug's `render` unit tests.
+
+Also note: when a JS regex literal is written through a Python string into a
+check file, keep **one** backslash before `\d` (a doubled backslash turns it
+into a literal `\d` and the assertion silently never matches).
 
 **Click a toggle and prove it persisted**
 

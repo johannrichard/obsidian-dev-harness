@@ -267,6 +267,7 @@ try {
 		// its source an agent in this repo cannot find or install it.
 		assert(text.includes("writing-clearly-and-concisely"), "writing skill anchored");
 		assert(text.includes("obra/the-elements-of-style"), "writing skill source named");
+		assert(text.includes("locale key parity"), "translation guard policy present");
 	});
 
 	await test("is idempotent: a second apply does nothing", async () => {

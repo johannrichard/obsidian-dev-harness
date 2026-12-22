@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.7.0
+version: 1.7.1
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -348,6 +348,7 @@ wrong, and monthly otherwise. For one specific session, use the
   echoes the line, the read times out, and the code takes its no-answer path. A
   prompt that "passed" that way proved nothing. Start the run in a pty session and
   write the answer to it, or test the decision separately and say which you did.
+- The CLI answers only while the app runs. `obsidian --help` printing "The CLI is unable to find Obsidian" makes the suite's preflight fail before any check executes: start the app (`open -a Obsidian`), wait until the CLI answers, then run `npm run test:e2e`.
 - The Obsidian CLI **exits 0 even on failure** — inspect output, treat
   `^\s*Error:` as failure.
 - A build script that watches never returns: `esbuild.context()` plus
@@ -367,6 +368,20 @@ wrong, and monthly otherwise. For one specific session, use the
   plugin reload. Attach before the load you care about, read at the end, detach
   in `finally`. Probe anyway — an older build may lack the command — and mark
   the checks **skipped** only when capture is genuinely absent.
+- **A skip is a claim with an expiry date.** "Capture unavailable", "the app
+  freezes", "this build cannot do X" written into a runner becomes permanent
+  lost coverage the moment nobody re-tests it. Before accepting a skip as
+  designed, reproduce the reason with a two- or three-command probe (attach,
+  trigger, prove the app still answers), and put the measurement and the build
+  version in the note that carries the claim. Two checks carried a freeze belief
+  for a whole engagement and both ran green once it was measured; see
+  `references/e2e-cli-cookbook.md`.
+- **A type check is a guard only when CI runs it.** A `satisfies` type catches a
+  missing translation only if the PR workflow runs `typecheck` or a unit test
+  asserts the same invariant; a build that strips types catches nothing. When a
+  plugin has locale files, add unit tests for locale key parity and hard-coded UI
+  text so the PR gate exercises both. Pattern:
+  `references/architecture.md#text-and-translation-guards`.
 - Console lines arrive as `14:25:39 [ERROR] …`; searching for `Error:` silently
   passes everything. Parse `[LEVEL]` and filter.
 - `dev:console level=debug` returns the entire debug buffer and can stall the
