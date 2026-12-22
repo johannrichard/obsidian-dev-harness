@@ -1089,6 +1089,17 @@ process.exit(0);
 		equal(after.build.artifactDir, ".", "upgrade replaced the configured artifact directory with the detected default");
 	});
 
+	await test("a rollup outfile is read when nothing is built yet", async () => {
+		const dir = await makeRepo("rollup-detect", workdir);
+		await writeFile(
+			path.join(dir, "rollup.config.mjs"),
+			'export default { output: { dir: ".", format: "cjs" } };\n',
+		);
+		equal(run(["init", "--apply", "--root", dir]).code, 0, "init failed");
+		const state = JSON.parse(await readFile(path.join(dir, ".obsidian-dev-harness.json"), "utf8"));
+		equal(state.build.artifactDir, ".", "a rollup repository that builds into the root must not be recorded as building into build/");
+	});
+
 	group("local mode");
 
 	const localRepo = path.join(workdir, "local-repo");

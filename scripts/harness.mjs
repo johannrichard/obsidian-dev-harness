@@ -31,7 +31,7 @@ import { fileURLToPath } from "node:url";
 
 const SELF = fileURLToPath(import.meta.url);
 
-const HARNESS_VERSION = "1.9.9";
+const HARNESS_VERSION = "1.9.10";
 const SELF_DIR = path.dirname(fileURLToPath(import.meta.url));
 // Resolution order matters: a vendored copy at `<repo>/.odh/harness.mjs` finds
 // its templates at `.odh/templates`; the skill copy finds them one level up.
@@ -235,6 +235,22 @@ async function detectBuild(pkg) {
 			if (match && !match[1].includes("${")) {
 				artifactDir = path.dirname(match[1]) || ".";
 				break;
+			}
+		}
+		// Rollup names the destination differently: `output.file` for one bundle,
+		// `output.dir` for a directory. Without this a rollup repository that
+		// builds into the root is recorded as building into build/.
+		if (artifactDir === "build") {
+			for (const config of ["rollup.config.mjs", "rollup.config.js", "rollup.config.ts"]) {
+				const text = await readText(abs(config));
+				if (!text) continue;
+				const file = text.match(/file:\s*["'`]([^"'`${}]+)["'`]/);
+				const dir = text.match(/dir:\s*["'`]([^"'`${}]+)["'`]/);
+				const target = file ? path.dirname(file[1]) || "." : dir ? dir[1] : null;
+				if (target) {
+					artifactDir = target;
+					break;
+				}
 			}
 		}
 	}
