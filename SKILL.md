@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.7.2
+version: 1.8.0
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -112,6 +112,23 @@ artifact directory, the plugin id, the unit-test count, and whether the harness
 is `init` (absent), `upgrade` (outdated), or `current`. Show the user the gaps
 before touching anything.
 
+### 1b. The directory's own review
+
+A plugin in the community directory is scanned on every release, and the result
+is public. `review` checks the part a repository controls:
+
+```bash
+node <skill>/scripts/harness.mjs review          # static checks
+node <skill>/scripts/harness.mjs review --lint   # and run the project's eslint
+```
+
+It fails on the things the submission bot rejects and the scanner punishes —
+an `eslint-plugin-obsidianmd` below the floor, an ESLint config that cannot run
+the current rules, `.odh/` missing from `globalIgnores`, manifest wording,
+`main.js` committed — and warns about the rest (attestation, CONTRIBUTING,
+all-capital names, deprecated packages). Rules, floor rationale and the
+Scorecard's sections: `references/store-review.md`.
+
 ### 2. Plan, then apply
 
 ```bash
@@ -147,6 +164,13 @@ node <skill>/scripts/harness.mjs upgrade --apply   # refresh managed files
 - `AGENTS.md` is edited only inside `<!-- odh:begin testing vN -->` …
   `<!-- odh:end testing -->`. Everything outside the markers is preserved.
 - CI is installed only when `.github/workflows/` exists, or with `--with-ci`.
+- After `init --apply`, read `.obsidian-dev-harness.json` before anything else. It
+  copies the first competing runner name into `unit.runnerKind` (the runner is
+  still `node:test`), defaults `ci.baseBranch` to `main`, and leaves
+  `e2e.seed` null. Correct those three for the repo, and check
+  `build.artifactDir` when the bundle sits at the repo root. Repos with a dev
+  sandbox vault set `e2e.seed: "sandbox"`. Checklist:
+  `references/consumer-repo-adoption.md`.
 
 ### 2b. Local mode: when the repo must stay clean
 
@@ -201,8 +225,12 @@ approve the key-test mapping, watch the failing test, then implement.
 | `docs/README.md` | create-once | work-record layout: specs, plans, verification |
 | `.obsidian-dev-harness.json` | state | plugin id, build script, vault, CI prefixes |
 
-The harness installs no test framework and adds no dependency: it uses
-Node's runner and the `esbuild` the plugin already has.
+The harness installs no test framework, and it assumes the plugin already has
+`esbuild`. A repo built by rollup or tsc alone has none: add it with
+`npm i -D esbuild` before the first `npm run test:unit`, or the runner stops
+with a setup error. If the repo's `package.json` uses non-default indentation,
+npm rewrites the whole file at two spaces; restore the original indent so the
+diff shows only the added dependency.
 
 ## Vault lifecycle: test vaults only, never yours
 
@@ -425,6 +453,23 @@ wrong, and monthly otherwise. For one specific session, use the
   copy/restore, and files written by read-then-write to keep hardlinks.
 - esbuild drops unused TS imports, so a "test" file with no `node:test` import
   bundles to nothing and `node --test` calls that file a pass.
+- **The unit runner needs a `require` shim for CommonJS dependencies.** esbuild
+  emits an ESM bundle; when a test reaches a plugin dependency that is CommonJS
+  (nunjucks, spacetime), Node throws `Dynamic require of "events" is not
+  supported` and the bundle dies before any test runs. The shipped smoke test
+  touches none of those, so the harness looks green until the first real test
+  imports plugin code. Runner template v2 adds an esbuild `banner` declaring
+  `require` through `createRequire(import.meta.url)`. Upgrade a v1 repo with
+  this skill's `harness.mjs upgrade --apply`, then copy the skill's `templates/`
+  over the repo's `.odh/templates/`: `upgrade` refreshes the installed scripts
+  from the skill but leaves the vendored template tree alone unless `copy-self`
+  happens to fire.
+- **After bumping an `@odh:template … v<n>` header, fix the selftest that pins
+  it.** `scripts/selftest.mjs` asserts the new marker after an upgrade (the
+  runner check greps for `… v<n>` and fails with "runner replaced with v<old>").
+  Change both together, then run
+  `node scripts/selftest.mjs --deps <repo>/node_modules` so the execution cases
+  actually run before you call the template fixed.
 - The engine only **adds** missing `package.json` scripts; a script that exists
   with a different command is left alone with a note. Changing a shipped
   command therefore never reaches installed repos — say so, and update the
@@ -453,6 +498,44 @@ wrong, and monthly otherwise. For one specific session, use the
   independent of `obsidian.json`, and prove it by re-running the selftest with
   `HOME` pointed at an empty directory before trusting CI with it. When CI
   disagrees with your machine, believe CI.
+- **A lint autofix can redden a green suite.** Raising
+  `eslint-plugin-obsidianmd` and running `--fix` rewrites `document.createElement`
+  into Obsidian's `createEl` global and `document.createTextNode` into
+  `activeDocument.createTextNode`. Headless tests install a JSDOM `document` and
+  nothing else, so the suite fails in bulk with `ReferenceError: createEl is not
+  defined` and looks like a broken plugin. Assign `globalThis.activeDocument`,
+  `createEl` and `createFragment` (optional callback) wherever a test builds a
+  DOM, then rerun before believing the failure list. Full migration order:
+  `references/store-review.md`.
+- **A vendored `.odh/` breaks `eslint .` in repos with a typed flat config.**
+  obsidianmd rules demand type information and fail on the `.mjs` templates
+  under `.odh/`; a `globalIgnores` entry such as `'*.mjs'` matches only the repo
+  root, not `.odh/templates/scripts/*.mjs`. Add `'.odh/'` and `'scripts/'` to
+  `globalIgnores` and rerun lint before declaring the install clean.
+- **Import mock-only helpers from the mock path, not from `"obsidian"`.** A
+  test that imports `__hasNotice` or `__registerRequestUrlHandler` from
+  `"obsidian"` runs (the runner aliases the specifier) but fails `tsc --noEmit`
+  with "has no exported member". Import them from `../mocks/obsidian`; the
+  alias and the relative path resolve to one module, so the shared state still
+  works and the types stay real. The shipped `harness.test.ts` does the former.
+- **Extend the Obsidian mock when bundling names a missing export.** The
+  template mock covers what its smoke test needs, not the plugin's whole API
+  surface. Add real behaviour for the gap (`parseYaml` / `stringifyYaml` via the
+  plugin's `yaml` dependency, for a repo that imports them), then rerun the
+  suite; do not stub a parser the code depends on.
+- **A timed-out write to `AGENTS.md` is a refusal, not a glitch.** Hermes treats
+  `AGENTS.md` as a protected agent-instruction file: a hand edit needs explicit
+  user approval, and silence must not be retried through another path. The
+  `harness.mjs init` script can create it; once it exists, ask the user before
+  adding repo-specific notes around the managed block, and put what you can in
+  `CONTRIBUTING.md` and the state file meanwhile.
+- **Removing a competing runner means removing all of it.** `init` leaves a
+  `test` script that already exists (e.g. `"test": "jest"`) untouched, so a
+  repo whose jest files were deleted still routes `npm test` into a missing
+  config. With the user's agreement delete the config, the mocks the old
+  `moduleNameMapper` pointed at, and the runner dev dependencies, then point
+  `test` at `npm run test:unit`. Grep `src/` for imports from `tests/` first:
+  a fixture (like a sample-data module) can be production code in disguise.
 - **Verify a third-party repo path by fetching it, not from memory.** A path
   written into a template ships to every repo that runs `init`; clone the repo
   or fetch the raw file first, then paste what you saw.
@@ -469,6 +552,9 @@ More: `references/troubleshooting.md`.
 - `references/troubleshooting.md` — observed failures and their fixes.
 - `references/local-mode.md` — install the harness outside the repo, promote it
   later; `@plugin/*` imports; what local mode deliberately does not do.
+- `references/consumer-repo-adoption.md` — the post-`init` checklist for a repo
+  with its own history: state-file fields to correct, competing runners,
+  esbuild, ESLint flat config, path aliases, mock typing, seed vault.
 - `references/forensics.md` — how to harvest new learnings, and the cadence.
 - `references/migrating-e2e.md` — move a hand-written sandbox suite onto the
   harness runner: which checks are portable, the `ctx` mapping, the vault order.
@@ -476,6 +562,9 @@ More: `references/troubleshooting.md`.
   notes; the Strunk rules applied to this project.
 - `references/release-and-ci.md` — cut a release, choose an install URL, run the
   selftest in Actions, and reproduce a clean CI machine locally.
+- `references/store-review.md` — the community directory's two gates, what the
+  Scorecard measures, what `review` checks, and the order to migrate a repo onto
+  the current lint plugin without breaking its tests.
 - `references/subagent-routing.md` — route, brief and verify delegated work.
 - `references/skill-eval.md` — how this skill tests and upgrades itself.
 - `references/provenance.md` — what is verified, what is inferred, where from.

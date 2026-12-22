@@ -34,6 +34,14 @@ broke (unit tests for code that only works when Obsidian is running).
 - No framework, no dependency: esbuild is already in the repo, `node:test` ships
   with Node. A plugin repo should not gain 40 MB of vitest to test semver
   comparison.
+- Test files import plugin code with the repo's own tsconfig path aliases
+  (`utils/…`, `services/…`, `src/…`); esbuild reads `paths` from the nearest
+  `tsconfig.json`, so aliases work without configuring the runner. Keep the
+  aliases in tests rather than long `../../src` chains.
+- The bundle is ESM, so bundled CommonJS dependencies (nunjucks, spacetime)
+  need a real `require`. Runner template v2 injects one through `createRequire`
+  in an esbuild `banner`; without it Node throws `Dynamic require of "events" is
+  not supported` the moment a test reaches that dependency.
 
 Known sharp edge: esbuild drops **unused** TypeScript imports. A test file whose
 only import is unused bundles to nothing, and `node --test` reports that file as

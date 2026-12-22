@@ -303,7 +303,7 @@ try {
 		const out = run(["upgrade", "--apply"], { cwd: partial });
 		equal(out.code, 0, `upgrade exit code\n${out.stdout}\n${out.stderr}`);
 		const runner = await readFile(path.join(partial, "scripts", "run-unit-tests.mjs"), "utf8");
-		assert(/@odh:template scripts\/run-unit-tests\.mjs v1/.test(runner), "runner replaced with v1");
+		assert(/@odh:template scripts\/run-unit-tests\.mjs v2/.test(runner), "runner replaced with v2");
 		const backups = await readdir(path.join(partial, ".odh", "backup")).catch(() => []);
 		assert(
 			backups.some((name) => name.startsWith("run-unit-tests.mjs.")),
@@ -821,6 +821,69 @@ group("install shim");
 
 	await rm(dir, { recursive: true, force: true });
 }
+
+// --- store review ----------------------------------------------------------
+
+group("store review");
+
+await test("flags the two things the directory rejects first", async () => {
+	const dir = await makeRepo("review-bad", workdir);
+	await writeFile(
+		path.join(dir, "manifest.json"),
+		`${JSON.stringify({ ...MANIFEST, description: "Mirrors things 🎉" }, null, 2)}\n`,
+	);
+	const out = run(["review", "--root", dir]);
+	equal(out.code, 1, "a repo the bot would reject must exit 1");
+	assert(out.stdout.includes("FAIL eslint-plugin"), `missing plugin not reported:\n${out.stdout}`);
+	assert(out.stdout.includes("FAIL manifest-description"), `description problem not reported:\n${out.stdout}`);
+	assert(out.stdout.includes("FAIL eslint-config"), `missing config not reported:\n${out.stdout}`);
+});
+
+await test("passes a repo that carries the floor, the config and the hygiene", async () => {
+	const dir = await makeRepo("review-good", workdir);
+	await writeFile(
+		path.join(dir, "package.json"),
+		`${JSON.stringify(
+			{
+				name: "sample-plugin",
+				version: "0.0.0",
+				main: "main.js",
+				scripts: { build: "node esbuild.config.mjs", lint: "eslint ." },
+				devDependencies: {
+					esbuild: "^0.28.1",
+					obsidian: "1.11.4",
+					typescript: "^5.9.2",
+					"eslint-plugin-obsidianmd": "^0.6.0",
+					eslint: "^9.39.1",
+				},
+			},
+			null,
+			2,
+		)}\n`,
+	);
+	await writeFile(
+		path.join(dir, "eslint.config.mjs"),
+		'import { defineConfig, globalIgnores } from "eslint/config";\n' +
+			'import obsidianmd from "eslint-plugin-obsidianmd";\n' +
+			'export default defineConfig([\n' +
+			'  globalIgnores(["node_modules", "main.js", ".odh"]),\n' +
+			"  ...obsidianmd.configs.recommended,\n" +
+			'  { languageOptions: { parserOptions: { projectService: true } } },\n' +
+			"]);\n",
+	);
+	await writeFile(path.join(dir, "README.md"), "# Sample\n");
+	await writeFile(path.join(dir, "LICENSE"), "MIT\n");
+	await writeFile(path.join(dir, "CONTRIBUTING.md"), "# Contributing\n");
+	await mkdir(path.join(dir, ".github", "workflows"), { recursive: true });
+	await writeFile(
+		path.join(dir, ".github", "workflows", "release.yml"),
+		"jobs:\n  release:\n    steps:\n      - uses: actions/attest-build-provenance@v2\n        with:\n          subject-path: main.js\n",
+	);
+	const out = run(["review", "--root", dir]);
+	equal(out.code, 0, `a prepared repo must not fail review:\n${out.stdout}`);
+	assert(!/FAIL/.test(out.stdout), `unexpected blocking issue:\n${out.stdout}`);
+	await rm(dir, { recursive: true, force: true });
+});
 
 // --- summary --------------------------------------------------------------
 
