@@ -30,8 +30,14 @@ a repo that already has a harness (it upgrades only what it owns).
 
 The harness is published at
 [johannrichard/obsidian-dev-harness](https://github.com/johannrichard/obsidian-dev-harness)
-under MIT, and this skill is a copy of that repository. The repository is
-canonical: when the two differ, the repository wins and this skill is stale.
+under MIT, and this skill is a copy of that repository. The skill working
+copy, a local clone, and the last release tag drift in both directions: the
+skill may hold unreleased work while the clone or tag is stale. Before
+upgrading a consumer repo, decide which copy drives it — normally the latest
+released tag whose selftest is green — and confirm with `HARNESS_VERSION` and
+`node scripts/selftest.mjs --deps <repo>/node_modules`. A skill copy that is
+ahead of the released tag with a failing selftest is work in progress, not a
+release; use the tag or wait until its selftest passes.
 
 A repo gets the harness one of two ways, neither through npm:
 
@@ -423,6 +429,14 @@ wrong, and monthly otherwise. For one specific session, use the
   (`git worktree add ../<task>-wt -b <branch> <base>`), symlink `node_modules`
   from the original checkout so the unit runner still works, and report the
   worktree path and branch.
+- **Vendoring the harness into a PR: build the branch in a clean worktree off the
+  PR base.** When the developer's checkout carries uncommitted feature edits,
+  `git worktree add ../<name> -b <branch> origin/<base>` keeps the harness
+  commit to harness files alone. Copy directories with `rsync -a <src>/ <dest>/`,
+  never `cp -R <dir> <existing-dir>`, which nests the tree and silently doubles
+  every test bundle. Run `npm run test:unit` in the new worktree before
+  committing: a test written on the feature branch can assume a source shape
+  the base lacks, so adapt the helper to the base contract there.
 - **One Obsidian, one run at a time.** The app is a single instance, so two e2e runs overlap in it and the second stalls: `obsidian eval did not answer within 60s (app busy?)`, or a check that reads a modal another run opened. An ad-hoc probe in a throwaway fixture counts as a run — finish it and clean up its vault before starting the repo's suite, or you will debug a phantom regression. When the timeout lands on a different check in each rerun and no other run is active, bring the app to the front (`open -a Obsidian`) and rerun before bisecting the change; a timeout that repeats on the same check is worth debugging.
 - **An interactive branch needs a real pty to be tested.** `script -q /dev/null cmd`
   gives the child a pty but does not deliver piped stdin to its `read`: the run

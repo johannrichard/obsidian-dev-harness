@@ -927,6 +927,31 @@ await test("record refuses to invent a body or a target", async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
+await test("adding a script keeps the file's own formatting", async () => {
+	const dir = await makeRepo("json-format", workdir);
+	const four = `${JSON.stringify(
+		{ name: "sample-plugin", version: "0.0.0", scripts: { build: "node esbuild.config.mjs" }, devDependencies: {} },
+		null,
+		4,
+	)}\n`;
+	await writeFile(path.join(dir, "package.json"), four);
+	const out = run(["init", "--apply", "--root", dir]);
+	equal(out.code, 0, `init --apply failed:\n${out.stdout}\n${out.stderr}`);
+	const after = await readFile(path.join(dir, "package.json"), "utf8");
+	assert(after.startsWith('{\n    "name"'), `4-space indentation was rewritten:\n${after.slice(0, 80)}`);
+	assert(after.includes('        "harness:record"'), `script not added at the file's indent:\n${after}`);
+	assert(!after.includes("	"), "the rewrite must not introduce tabs");
+	assert(after.split("\n").length > four.split("\n").length, "the scripts block grew");
+	// Every script the install adds must land at the file's own indent, and the
+	// key before it must still be there: a rewrite that drops an entry is the
+	// bug this case exists for.
+	for (const key of ["test:unit", "harness:audit", "harness:review", "harness:record"]) {
+		assert(after.includes(`        "${key}"`), `${key} missing or misindented:\n${after}`);
+	}
+	assert(after.includes('"build"'), "the original entry was dropped");
+	await rm(dir, { recursive: true, force: true });
+});
+
 // --- summary --------------------------------------------------------------
 
 const failed = results.filter((entry) => entry.status === "fail");
