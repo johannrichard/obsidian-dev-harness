@@ -17,7 +17,7 @@
  * Checks that cannot run are reported as SKIP and never counted as a pass.
  */
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -799,6 +799,198 @@ try {
 		assert(result.status !== 0, "zero registered tests must fail the run");
 		assert(/registers no test|only \d+ passing/.test(result.stdout + result.stderr), "explains the empty suite");
 	});
+	group("e2e runner vault safety");
+
+	const e2eBin = path.join(workdir, "e2e-bin");
+	const e2eLog = path.join(workdir, "e2e-obsidian.log");
+	const e2eReloadCount = path.join(workdir, "e2e-reload-count");
+	await mkdir(e2eBin, { recursive: true });
+	const fakeObsidian = path.join(e2eBin, "obsidian");
+	const fakeOpen = path.join(e2eBin, "open");
+	await writeFile(
+		fakeObsidian,
+		`#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(e2eLog)}, JSON.stringify(args) + "\\n");
+const has = (value) => args.includes(value);
+if (has("--help")) { console.log("Obsidian CLI 1.13.0"); process.exit(0); }
+if (has("plugin:reload")) {
+  let count = 0;
+  try { count = Number(fs.readFileSync(${JSON.stringify(e2eReloadCount)}, "utf8")) || 0; } catch {}
+  count += 1;
+  fs.writeFileSync(${JSON.stringify(e2eReloadCount)}, String(count));
+  if (process.env.FAKE_RELOAD_FAIL_AT && count === Number(process.env.FAKE_RELOAD_FAIL_AT)) {
+    process.kill(process.pid, "SIGKILL");
+  }
+  console.log("Reloaded sample-plugin");
+  process.exit(0);
+}
+if (has("vaults")) { console.log(process.env.FAKE_VAULTS || "odh-e2e-sample-plugin"); process.exit(0); }
+if (has("info=path")) {
+  const vaultArg = args.find((arg) => arg.startsWith("vault=")) || "";
+  const name = vaultArg.slice(6);
+  console.log(process.env.FAKE_VAULT_ROOT ? require("node:path").join(process.env.FAKE_VAULT_ROOT, name) : "");
+  process.exit(0);
+}
+if (has("plugins:restrict")) { console.log("off"); process.exit(0); }
+if (has("plugins:enabled")) { console.log("sample-plugin\	1.2.3"); process.exit(0); }
+if (has("commands")) { console.log("sample-plugin:open"); process.exit(0); }
+if (has("dev:errors")) { console.log("No errors captured."); process.exit(0); }
+if (has("dev:console")) { console.log("No console messages captured."); process.exit(0); }
+if (has("eval")) {
+  const code = (args.find((arg) => arg.startsWith("code=")) || "").slice(5);
+  if (code.includes("'loaded'")) { console.log("=> loaded"); process.exit(0); }
+  if (code.includes("manifest.version")) { console.log("=> 1.2.3"); process.exit(0); }
+  if (code.includes("pluginTabs")) { console.log("=> no"); process.exit(0); }
+  console.log("=> ok"); process.exit(0);
+}
+console.log("ok");
+`,
+	);
+	await writeFile(
+		fakeOpen,
+		`#!${process.execPath}
+const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(e2eLog)}, JSON.stringify(["open", ...process.argv.slice(2)]) + "\\n");
+if (process.env.FAKE_OPEN_FAIL === "1") { console.error("fake open failed"); process.exit(1); }
+process.exit(0);
+`,
+	);
+	await chmod(fakeObsidian, 0o755);
+	await chmod(fakeOpen, 0o755);
+
+	const makeE2eFixture = async (name, mode) => {
+		const dir = await makeRepo(name, workdir);
+		await mkdir(path.join(dir, "build"), { recursive: true });
+		await writeFile(path.join(dir, "build", "main.js"), "/* e2e fixture bundle */\n");
+		await writeFile(path.join(dir, "build", "manifest.json"), JSON.stringify(MANIFEST));
+		await writeFile(
+			path.join(dir, "package.json"),
+			JSON.stringify({ name: "sample-plugin", version: "0.0.0", main: "main.js", scripts: { build: "true", "build:dev": "true" } }, null, 2) + "\n",
+		);
+		const init = run(["init", "--apply"], { cwd: dir });
+		equal(init.code, 0, `init failed for ${name}\n${init.stdout}\n${init.stderr}`);
+		const configPath = path.join(dir, ".obsidian-dev-harness.json");
+		const state = JSON.parse(await readFile(configPath, "utf8"));
+		state.build.script = "build";
+		state.build.artifactDir = "build";
+		state.e2e = { ...(state.e2e || {}), vaultMode: mode };
+		await writeFile(configPath, JSON.stringify(state, null, 2) + "\n");
+		return dir;
+	};
+
+	const makeHome = async (name, withRegistry = true) => {
+		const home = path.join(workdir, name);
+		await mkdir(path.join(home, "Library", "Application Support", "obsidian"), { recursive: true });
+		if (withRegistry) {
+			await writeFile(path.join(home, "Library", "Application Support", "obsidian", "obsidian.json"), '{"vaults":{}}\n');
+		}
+		return home;
+	};
+
+	const e2eEnv = (home, vaultRoot, vaultName, extra = {}) => ({
+		...process.env,
+		PATH: `${e2eBin}:${process.env.PATH}`,
+		HOME: home,
+		ODH_VAULT_ROOT: vaultRoot,
+		OBSIDIAN_CLI: fakeObsidian,
+		FAKE_VAULTS: vaultName,
+		FAKE_VAULT_ROOT: vaultRoot,
+		...extra,
+	});
+	const runE2e = (dir, env) =>
+		spawnSync(process.execPath, [path.join(dir, "tests", "e2e", "run-obsidian-cli.mjs")], {
+			cwd: dir,
+			encoding: "utf8",
+			env,
+		});
+	const vaultTool = (dir, args, env) =>
+		spawnSync(process.execPath, [path.join(dir, "scripts", "odh-vault.mjs"), ...args], {
+			cwd: dir,
+			encoding: "utf8",
+			env,
+		});
+
+	await test("persistent mode keeps an existing vault when setup fails at open", async () => {
+		const dir = await makeE2eFixture("e2e-persistent", "persistent");
+		const home = await makeHome("e2e-home-persistent");
+		const root = path.join(workdir, "e2e-vaults-persistent");
+		const name = "odh-e2e-sample-plugin";
+		const vault = path.join(root, name);
+		const env = e2eEnv(home, root, name);
+		const created = vaultTool(dir, ["create", "--name", name, "--plugin", "sample-plugin", "--artifact", "build", "--no-register"], env);
+		equal(created.status, 0, `fixture vault create failed\n${created.stdout}\n${created.stderr}`);
+		await writeFile(path.join(vault, "keep-me.md"), "a note that must survive\n");
+
+		const result = runE2e(dir, { ...env, FAKE_OPEN_FAIL: "1" });
+		assert(
+			await exists(path.join(vault, "keep-me.md")),
+			`persistent setup failure deleted the existing vault\n${result.stdout}\n${result.stderr}`,
+		);
+		const output = result.stdout + result.stderr;
+		assert(/kept/i.test(output), `output must say the vault was kept\n${output}`);
+		assert(output.includes("--destroy-vault"), `output must name --destroy-vault\n${output}`);
+	});
+
+	await test("ephemeral mode removes the vault it created when setup fails at open", async () => {
+		const dir = await makeE2eFixture("e2e-ephemeral", "ephemeral");
+		const home = await makeHome("e2e-home-ephemeral");
+		const root = path.join(workdir, "e2e-vaults-ephemeral");
+		const name = "odh-e2e-sample-plugin";
+		const vault = path.join(root, name);
+		const env = e2eEnv(home, root, name, { FAKE_OPEN_FAIL: "1" });
+
+		const result = runE2e(dir, env);
+		assert(!(await exists(vault)), `ephemeral vault created by this run was not removed\n${result.stdout}\n${result.stderr}`);
+	});
+
+	await test("setup failure before create leaves a persistent vault untouched", async () => {
+		const dir = await makeE2eFixture("e2e-precreate", "persistent");
+		const home = await makeHome("e2e-home-precreate", false);
+		const root = path.join(workdir, "e2e-vaults-precreate");
+		const name = "odh-e2e-sample-plugin";
+		const vault = path.join(root, name);
+		const env = e2eEnv(home, root, name);
+		const created = vaultTool(dir, ["create", "--name", name, "--plugin", "sample-plugin", "--artifact", "build", "--no-register"], env);
+		equal(created.status, 0, `fixture vault create failed\n${created.stdout}\n${created.stderr}`);
+		await writeFile(path.join(vault, "keep-me.md"), "a note that must survive\n");
+
+		const result = runE2e(dir, env);
+		assert(
+			await exists(path.join(vault, "keep-me.md")),
+			`pre-create setup failure deleted a vault the run did not create\n${result.stdout}\n${result.stderr}`,
+		);
+	});
+
+	await test("a failing cleanup command still removes the ephemeral vault", async () => {
+		const dir = await makeE2eFixture("e2e-cleanup", "ephemeral");
+		const home = await makeHome("e2e-home-cleanup");
+		const root = path.join(workdir, "e2e-vaults-cleanup");
+		const name = "odh-e2e-sample-plugin";
+		const vault = path.join(root, name);
+		const previousName = "previous-vault";
+		const previousPath = path.join(root, previousName);
+		const registryFile = path.join(home, "Library", "Application Support", "obsidian", "obsidian.json");
+		await writeFile(registryFile, JSON.stringify({ vaults: { prev: { path: previousPath, ts: 1 } } }) + "\n");
+		await writeFile(e2eReloadCount, "0");
+		const env = e2eEnv(home, root, name, {
+			FAKE_OPEN_FAIL: "0",
+			FAKE_RELOAD_FAIL_AT: "2",
+			FAKE_VAULTS: `${name}\n${previousName}`,
+		});
+
+		const result = runE2e(dir, env);
+		assert(
+			!(await exists(vault)),
+			`a cleanup reload failure skipped removing the ephemeral vault\n${result.stdout}\n${result.stderr}`,
+		);
+		assert(
+			/plugin:reload|cleanup/i.test(result.stdout + result.stderr),
+			`the cleanup failure must be reported\n${result.stdout}\n${result.stderr}`,
+		);
+	});
+
 	group("forensics");
 
 	const sqliteAvailable = spawnSync("sqlite3", ["--version"], { encoding: "utf8" }).status === 0;

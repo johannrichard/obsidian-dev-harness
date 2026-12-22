@@ -51,6 +51,22 @@ and edits it on the next run, so republishing a spec replaces it instead of
 posting a second copy. Two marked comments for one name is a failure, and
 `record` reports it as one.
 
+### Testing the comment route
+
+The route is testable without GitHub: put a script named `gh` first on `PATH`.
+It answers `repo view --json nameWithOwner`, prints a JSON array for
+`api repos/<slug>/issues/<n>/comments`, and appends its argv to a log file. Seed
+the array from `[{ id: 4242, body: "<!-- odh-record spec -->\nold" }]` to simulate
+an existing record, or `[]` to simulate none. Then assert on the log: the first
+run must contain `issue comment <n>`, the second must contain
+`--method PATCH repos/<slug>/issues/comments/4242` and no second
+`issue comment`. A test that only counts comments cannot tell an edit from a
+delete-and-repost.
+
+Read back, never trust the exit code: `record` posts, then re-lists and counts
+marked comments, and a count above one fails the command even though both `gh`
+calls returned 0.
+
 ## What an artifact does not do
 
 An artifact is a record of what was written, not of what was agreed. Approval is

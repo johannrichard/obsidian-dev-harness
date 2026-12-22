@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.9.5
+version: 1.9.6
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -174,10 +174,21 @@ node <skill>/scripts/harness.mjs record verification --pr 77 --body-file v.md --
 
 `record` needs GitHub CLI. With `gh extension install github/gh-pr-artifact` it
 publishes a named artifact, which republishing updates in place; without it, or
-for an issue, it posts the Markdown as a comment and prints that it did. It
-reads the artifact list back before reporting success. `--dry-run` prints the
-exact `gh` invocation. Details and the preview's limits:
-`references/work-records.md`.
+for an issue, it posts the Markdown as a comment. Every route keeps **one
+document per name**: the comment route writes a marker
+(`<!-- odh-record <name> -->`), finds its own comment by that marker, and patches
+it, so a spec revised at Gate 2 replaces the first version instead of competing
+with it. Two marked comments for one name is a failure, and `record` reports it.
+Success is read back, never assumed — the artifact list on one route, the count
+of marked comments on the other — and the output distinguishes `published` from
+`updated`. `--dry-run` prints the exact `gh` invocation, and says when it would
+edit an existing record comment instead of creating one. Details and the
+preview's limits: `references/work-records.md`.
+
+An approval goes into a record as a **date and nothing else**: no application,
+client or device name. The channel an approval came through is not evidence and
+it ages badly; the date is the fact that matters. This holds for records written
+by hand as much as for `record`.
 
 A dry run describes this machine, not an ideal one: it probes for
 `gh-pr-artifact` before choosing a route, so on a bare `gh` it prints the comment
@@ -436,7 +447,10 @@ Trade-offs, registry mechanics and platform notes: `references/pristine-vaults.m
 - **No false greens.** A test file that registers no tests, a bundle that fails,
   or a suite that cannot start must exit non-zero. If you skip a check, say so.
 - **Secrets stay out.** Fixtures use dummy tokens; never read or write real
-  Obsidian SecretStorage values.
+  Obsidian SecretStorage values, and never print a token from a test vault's
+  plugin `data.json`. A test vault may carry a real test token for opt-in live
+  checks; a probe may assert it is present with a boolean `jq` check without
+  showing the value, and only the plugin reads it.
 - **Write like Strunk.** Every generated file is prose somebody reads: the
   `AGENTS.md` block, `CONTRIBUTING.md`, gate and runner messages, your PR
   comment. Load `elements-of-style:writing-clearly-and-concisely` before
@@ -475,13 +489,18 @@ the constraint, the definition of done and the return shape. A child's summary i
 a claim until you verify it yourself, and never ask the route that produced a
 claim to verify it.
 
-Template and policy work is the exception to "cheap first": the user asks for a
-**strong** route for it, because a sentence written into
-`templates/AGENTS-testing.block.md` ships into every adopting repo and is read
-by people who cannot see how it was produced. Send the drafting to `analyst` and
-the paired test-and-fix work to `coding`, name the route in your report, and
-review both outputs yourself — a strong route's brief still needs paths, the
-current marker version and the no-push constraint.
+**Every edit to the harness defaults to a strong route.** It is sensitive code:
+`odh-vault.mjs` deletes directories, the templates ship into other people's
+repositories, and a defect reaches consumers through `upgrade`. Send the
+implementation to `coding` and the drafting of policy prose to `analyst`; do not
+reach for `scout` or `scribe`, and do not start cheap and escalate on doubt —
+escalate first. A strong route still needs a full brief: paths, the current
+marker version, the failing test to reproduce, and the no-push constraint. Verify
+the result yourself.
+
+Template and policy work carries a second reason for the strong route: a sentence
+written into `templates/AGENTS-testing.block.md` ships into every adopting repo
+and is read by people who cannot see how it was produced.
 
 ## Keeping the skill current
 
@@ -793,6 +812,20 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
 - **Verify a third-party repo path by fetching it, not from memory.** A path
   written into a template ships to every repo that runs `init`; clone the repo
   or fetch the raw file first, then paste what you saw.
+- **Prove RED by running the shipped version, not by reasoning about it.** A case
+  that only fails once the fix exists demonstrates nothing, and a case written
+  after the implementation needs its RED produced some other way. When the old
+  behaviour is in a release, unpack that tag into a throwaway directory
+  (`git -C <clone> archive <tag> | tar -x -C <dir>`) and run the same command
+  twice against it: the defect shows as two comments created, two
+  `gh issue comment` calls in the log. Use the same method for any claim of the
+  form "it used to do X".
+- **Drive `gh`-backed commands through a fake `gh` on `PATH`.** `record`, the PR
+  gate and the deploy step all shell out, so a fixture that prepends a small
+  script named `gh` to `PATH` — answering `repo view`, printing canned JSON for
+  `api`, appending its argv to a log — lets a selftest assert the call shape (a
+  create versus `--method PATCH`, the comment id, the number of calls) with no
+  network and no token. Assert on the log, not on the exit code.
 
 More: `references/troubleshooting.md`.
 
