@@ -37,8 +37,9 @@ node scripts/harness.mjs record verification --pr <n> --body-file verification.m
    code starts before approval.
 
 An artifact or a comment is a record, not a permission. The approval itself is a
-human comment on the issue or pull request; name the approver, the date and the
-comment link inside the record you publish next.
+human comment on the issue or pull request; inside the record you publish next,
+state the approval date and nothing about the channel it came through - no
+application, client or device name.
 
 ## Test-driven development (mandatory)
 

@@ -1045,6 +1045,53 @@ await test("no remote keeps the docs/ layout", async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
+await test("a second record edits its own comment instead of posting another", async () => {
+	const dir = await makeRepo("records-comment", workdir);
+	const bin = path.join(workdir, "fake-gh-bin");
+	await mkdir(bin, { recursive: true });
+	const log = path.join(workdir, "gh-calls.log");
+	const fakeGh = path.join(bin, "gh");
+	await writeFile(
+		fakeGh,
+		`#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(log)}, args.join(" ") + "\\n");
+const comments = process.env.FAKE_COMMENT_ID
+? [{ id: Number(process.env.FAKE_COMMENT_ID), body: "<!-- odh-record spec -->\\nold spec" }]
+: [];
+if (args[0] === "repo") { process.stdout.write("owner/sample-plugin\\n"); process.exit(0); }
+if (args[0] === "api" && args[1] && args[1].startsWith("repos/")) { process.stdout.write(JSON.stringify(comments)); process.exit(0); }
+process.exit(0);
+`,
+	);
+	await import("node:fs/promises").then(({ chmod }) => chmod(fakeGh, 0o755));
+
+	const env = (extra) => ({ ...process.env, PATH: `${bin}:${process.env.PATH}`, ...extra });
+	await writeFile(path.join(dir, "spec.md"), "# Spec v2\n");
+
+	// No marked comment yet: create one.
+	const created = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "5", "--body-file", "spec.md", "--root", dir], {
+		encoding: "utf8",
+		env: env({ FAKE_COMMENT_ID: "" }),
+	});
+	equal(created.status, 0, `first record failed\n${created.stdout}\n${created.stderr}`);
+	assert(/issue comment 5/.test(await readFile(log, "utf8")), "the first record must create a comment");
+
+	// A marked comment now exists: the same record must be edited in place.
+	await writeFile(log, "");
+	const updated = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "5", "--body-file", "spec.md", "--root", dir], {
+		encoding: "utf8",
+		env: env({ FAKE_COMMENT_ID: "4242" }),
+	});
+	equal(updated.status, 0, `second record failed\n${updated.stdout}\n${updated.stderr}`);
+	const calls = await readFile(log, "utf8");
+	assert(!/issue comment/.test(calls), `a second copy was posted instead of an edit:\n${calls}`);
+	assert(/--method PATCH repos\/owner\/sample-plugin\/issues\/comments\/4242/.test(calls), `the existing comment was not patched:\n${calls}`);
+	assert(/updated spec as comment/.test(updated.stdout), `the report must say it updated the record:\n${updated.stdout}`);
+	await rm(dir, { recursive: true, force: true });
+});
+
 await test("record refuses to invent a body or a target", async () => {
 	const dir = await makeRepo("records-usage", workdir);
 	const noBody = run(["record", "spec", "--root", dir]);

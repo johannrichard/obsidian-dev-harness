@@ -46,12 +46,18 @@ node <skill>/scripts/harness.mjs record verification --pr 77 --body-file v.md --
 - `--attach a.png,b.mp4` adds images or video to a Markdown artifact.
 - `--dry-run` prints the `gh` invocation and publishes nothing.
 
+On the comment route the harness marks its own comment (`<!-- odh-record <name> -->`)
+and edits it on the next run, so republishing a spec replaces it instead of
+posting a second copy. Two marked comments for one name is a failure, and
+`record` reports it as one.
+
 ## What an artifact does not do
 
 An artifact is a record of what was written, not of what was agreed. Approval is
-a human comment on the issue or pull request; the next record names the approver,
-the date and the link. A presenter who publishes its own "approved" line proves
-nothing.
+a human comment on the issue or pull request; the next record states the approval
+date. Record the date and nothing else about the channel: not the application the
+approval came through, not the client, not the device. A presenter who publishes
+its own "approved" line proves nothing.
 
 ## The preview's limits
 

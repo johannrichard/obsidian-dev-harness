@@ -1,6 +1,6 @@
 ---
 name: obsidian-dev-harness
-version: 1.9.4
+version: 1.9.5
 author: Johann Richard
 license: MIT
 description: Use when setting up or upgrading an Obsidian test harness.
@@ -363,15 +363,18 @@ never read for mutation and never deregistered.
 settings in / both, and `all` deregisters and deletes).
 
 **Ownership is asserted before every delete, in every command that writes.**
-The marker rule is stated here as intent, so check the code enforces it: a
-`create` without `--reuse` is the one path that can remove a directory before
-reading the marker, and `--reuse` must not write a marker into a directory it
-did not create, because the marker then authorises the later deletion.
-`--reset config` removes `.obsidian`, which holds the marker, so it must write a
-fresh one back or the vault it leaves behind can never be destroyed by the tool.
-A failure path never destroys a persistent vault: when `open` fails, remove only
-what that run created — the bench, its seeded notes and its `data.json` are not
-rollback material.
+The marker decides, not the path: `create` refuses an existing directory without
+`.obsidian/odh-test-vault.json` (exit 2) and replaces it only under an explicit
+`--force`, so a real vault under a `--vault-root` the user pointed at survives.
+`--reuse` refuses the same case — adopting an unmarked directory writes a marker
+that later authorises its deletion. `reset --config` removes `.obsidian`, which
+holds the marker, so it writes a fresh one back; without that the vault it
+leaves behind can never be destroyed by the tool. A build that no longer ships
+`styles.css` removes the installed copy, or a reused vault tests the previous
+build's CSS. Still unenforced at v1.9.5: a failure path must not destroy a
+persistent vault — when `open` fails mid-setup the runner destroys the bench it
+was reusing, and cleanup sits behind a CLI call that can hang. Treat both as
+defects to fix, not behaviour to document.
 
 **Seed content so the vault looks like the Sandbox.** `e2e.seed` copies the
 *notes and attachments* of another vault — read-only, never its `.obsidian`, so
@@ -576,6 +579,12 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
   The first enqueue for a file can be the file itself, so pass over the first
   event before counting, then prove the edge with a fixture whose only test sits
   inside a `describe`.
+- **A RED run must fail for the defect, not for the fixture.** When a new case
+  needs build artifacts, give it its own directory and pass `--artifact <dir>`
+  explicitly: a shared `build/` that an earlier case cleaned makes the case fail
+  on `missing build artifact`, so no failure ever demonstrates the defect and
+  the green that follows proves nothing. Read the failure message and confirm it names
+  the behaviour under test before writing any implementation.
 - **A rejected push means another session owns that branch now.** Consumer repos
   are shared too: `git push` failing with "fetch first" is the norm on a branch
   someone else pushed to mid-task, and it can happen several times as the other
@@ -762,8 +771,12 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
 - **Extend the Obsidian mock when bundling names a missing export.** The
   template mock covers what its smoke test needs, not the plugin's whole API
   surface. Add real behaviour for the gap (`parseYaml` / `stringifyYaml` via the
-  plugin's `yaml` dependency, for a repo that imports them), then rerun the
-  suite; do not stub a parser the code depends on.
+  plugin's `yaml` dependency, `getFrontMatterInfo` for code that splits a file
+  header, for a repo that imports them), then rerun the suite; do not stub a
+  parser the code depends on. When the source branches on `instanceof TFile`,
+  build fixtures with `new TFile()` from the mock and set `path`, `name`,
+  `basename` and `extension`: a plain object cast to `TFile` fails the check and
+  silently takes the "does not exist" branch, so the test probes the wrong path.
 - **A timed-out write to `AGENTS.md` is a refusal, not a glitch.** Hermes treats
   `AGENTS.md` as a protected agent-instruction file: a hand edit needs explicit
   user approval, and silence must not be retried through another path. The
