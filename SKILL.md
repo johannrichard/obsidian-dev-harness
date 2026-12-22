@@ -129,6 +129,31 @@ the current rules, `.odh/` missing from `globalIgnores`, manifest wording,
 all-capital names, deprecated packages). Rules, floor rationale and the
 Scorecard's sections: `references/store-review.md`.
 
+### 1c. Where the spec, the plan and the evidence live
+
+Records belong with the change. The harness detects the tracker from the `origin`
+remote and installs accordingly (`records` in `.obsidian-dev-harness.json`):
+
+| `records` | Host | Spec and key tests | Verification |
+|---|---|---|---|
+| `artifacts` | github.com | Markdown artifact on the issue | artifact on the PR, pinned to the commit |
+| `tracker` | any other remote | issue body or comment | comment on the merge request |
+| `files` | no remote | `docs/specs`, `docs/plans` | `docs/verification` |
+
+Publishing is one command, and it says which route it took:
+
+```bash
+node <skill>/scripts/harness.mjs record spec --issue 42 --body-file spec.md
+node <skill>/scripts/harness.mjs record verification --pr 77 --body-file v.md --commit <sha>
+```
+
+`record` needs GitHub CLI. With `gh extension install github/gh-pr-artifact` it
+publishes a named artifact, which republishing updates in place; without it, or
+for an issue, it posts the Markdown as a comment and prints that it did. It
+reads the artifact list back before reporting success. `--dry-run` prints the
+exact `gh` invocation. Details and the preview's limits:
+`references/work-records.md`.
+
 ### 2. Plan, then apply
 
 ```bash

@@ -267,8 +267,8 @@ try {
 		assert(text.includes("Specification and approval gates"), "gate policy present");
 		assert(text.includes("Gate 1"), "spec gate named");
 		assert(text.includes("Gate 2"), "key-test gate named");
-		assert(text.includes("docs/specs/"), "spec record path named");
-		assert(text.includes("docs/verification/"), "verification record path named");
+		assert(text.includes("harness:record"), "record command named");
+		assert(text.includes("`spec` record"), "spec record named");
 		// The writing anchor is policy, not decoration: without the skill name and
 		// its source an agent in this repo cannot find or install it.
 		assert(text.includes("writing-clearly-and-concisely"), "writing skill anchored");
@@ -882,6 +882,48 @@ await test("passes a repo that carries the floor, the config and the hygiene", a
 	const out = run(["review", "--root", dir]);
 	equal(out.code, 0, `a prepared repo must not fail review:\n${out.stdout}`);
 	assert(!/FAIL/.test(out.stdout), `unexpected blocking issue:\n${out.stdout}`);
+	await rm(dir, { recursive: true, force: true });
+});
+
+group("work records");
+
+await test("a github origin puts records on the tracker, not in docs/", async () => {
+	const dir = await makeRepo("records-github", workdir);
+	spawnSync("git", ["init", "-q"], { cwd: dir });
+	spawnSync("git", ["remote", "add", "origin", "git@github.com:owner/sample-plugin.git"], { cwd: dir });
+	const out = run(["init", "--apply", "--root", dir]);
+	equal(out.code, 0, `init --apply failed:\n${out.stdout}\n${out.stderr}`);
+	const state = JSON.parse(await readFile(path.join(dir, ".obsidian-dev-harness.json"), "utf8"));
+	equal(state.records, "artifacts", "a github remote must select the artifact route");
+	assert(!(await exists(path.join(dir, "docs", "README.md"))), "the docs/ layout must not be installed beside a tracker");
+	const agents = await readFile(path.join(dir, "AGENTS.md"), "utf8");
+	assert(agents.includes("harness:record"), "the testing block must name the record command");
+	await rm(dir, { recursive: true, force: true });
+});
+
+await test("no remote keeps the docs/ layout", async () => {
+	const dir = await makeRepo("records-noremote", workdir);
+	const out = run(["init", "--apply", "--root", dir]);
+	equal(out.code, 0, `init --apply failed:\n${out.stdout}\n${out.stderr}`);
+	const state = JSON.parse(await readFile(path.join(dir, ".obsidian-dev-harness.json"), "utf8"));
+	equal(state.records, "files", "a repo with no remote has nowhere else to put a record");
+	assert(await exists(path.join(dir, "docs", "README.md")), "the docs/ layout must be installed when it is the record");
+	await rm(dir, { recursive: true, force: true });
+});
+
+await test("record refuses to invent a body or a target", async () => {
+	const dir = await makeRepo("records-usage", workdir);
+	const noBody = run(["record", "spec", "--root", dir]);
+	equal(noBody.code, 2, "a missing --body-file must be a usage error");
+	assert(noBody.stderr.includes("--body-file"), `unhelpful message:\n${noBody.stderr}`);
+	const missing = run(["record", "spec", "--body-file", "nope.md", "--root", dir]);
+	equal(missing.code, 2, "a body file that does not exist must be a usage error");
+	const badKind = run(["record", "notes", "--body-file", "x.md", "--root", dir]);
+	equal(badKind.code, 2, "an unknown record kind must be a usage error");
+	await writeFile(path.join(dir, "spec.md"), "# Spec\n");
+	const dry = run(["record", "spec", "--issue", "5", "--body-file", "spec.md", "--dry-run", "--root", dir]);
+	equal(dry.code, 0, `dry run failed:\n${dry.stderr}`);
+	assert(dry.stdout.includes("gh issue comment 5"), `dry run must name the command:\n${dry.stdout}`);
 	await rm(dir, { recursive: true, force: true });
 });
 
