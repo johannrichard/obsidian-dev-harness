@@ -179,16 +179,24 @@ node <skill>/scripts/harness.mjs record verification --pr 77 --body-file v.md --
 ```
 
 `record` needs GitHub CLI. With `gh extension install github/gh-pr-artifact` it
-publishes a named artifact, which republishing updates in place; without it, or
-for an issue, it posts the Markdown as a comment. Every route keeps **one
-document per name**: the comment route writes a marker
+publishes a named PR artifact, which republishing updates in place. For an
+issue target this harness version falls back to a marked comment even when
+`gh issue artifact` exists; recent `gh` provides `gh issue artifact
+create|edit|list|view` for real issue artifacts, so publish directly with
+`gh issue artifact create <issue> --name spec --body-file spec.md`, update with
+`gh issue artifact edit <issue> <artifact-number> --body-file spec.md`, and
+delete the temporary comment. Without the PR extension it also posts the
+Markdown as a comment. Every route keeps **one document per name**: the comment
+route writes a marker
 (`<!-- odh-record <name> -->`), finds its own comment by that marker, and patches
 it, so a spec revised at Gate 2 replaces the first version instead of competing
 with it. Two marked comments for one name is a failure, and `record` reports it.
 Success is read back, never assumed — the artifact list on one route, the count
 of marked comments on the other — and the output distinguishes `published` from
-`updated`. `--dry-run` prints the exact `gh` invocation, and says when it would
-edit an existing record comment instead of creating one. Details and the
+`updated`. `--dry-run` prints the exact `gh` invocation and the route it will
+take; check that route against `records` before relying on an issue record
+existing as an artifact, because an older `record()` probes only `gh-pr-artifact`
+and sends every `--issue` target through the comment fallback. Details and the
 preview's limits: `references/work-records.md`.
 
 An approval goes into a record as a **date and nothing else**: no application,
@@ -589,12 +597,13 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
 
 - **A fix in a template is not a fix in a repo that has its own copy.** `upgrade`
   replaces only files carrying an `@odh:template` header, so a repo adopted
-  before the template existed keeps its unmanaged `scripts/check-pr-tests.mjs`
-  or e2e runner untouched: the upgrade prints success, the file is not even
-  listed, and the defect lives on in that repo. After fixing a shipped script,
-  run `grep -L '@odh:template' <repo>/scripts/*.mjs` and the same over `tests/`
-  in every consumer, and patch the identical defect in each copy it names. A
-  silent skip is indistinguishable from a clean upgrade.
+  before the template existed keeps its unmanaged `scripts/check-pr-tests.mjs`,
+  its own e2e runner or its own `.github/workflows/pr-tests.yml` untouched: the
+  upgrade prints success, the file is not even listed, and the defect lives on in
+  that repo. After fixing a shipped script or workflow, run
+  `grep -L '@odh:template' <repo>/scripts/*.mjs <repo>/.github/workflows/*.yml`
+  over `tests/` as well in every consumer, and patch the identical defect in each
+  copy it names. A silent skip is indistinguishable from a clean upgrade.
 - **A path filter that reads git without `-z` never sees a non-ASCII file.**
   `git diff --name-only` quotes any path holding bytes outside ASCII, so
   `src/café.ts` arrives as `"src/caf\303\251.ts"` and a `startsWith("src/")`
@@ -675,7 +684,19 @@ gh api repos/<owner>/<repo>/issues/<n>/comments      # the summary bot posts her
   write the answer to it, or test the decision separately and say which you did.
 - The CLI answers only while the app runs. `obsidian --help` printing "The CLI is unable to find Obsidian" makes the suite's preflight fail before any check executes: start the app (`open -a Obsidian`), wait until the CLI answers, then run `npm run test:e2e`.
 - The Obsidian CLI **exits 0 even on failure** — inspect output, treat
-  `^\s*Error:` as failure.
+  `^\s*Error:` as failure. The reverse holds too: a non-zero exit must not be
+  swallowed. Read the `status` of every `spawnSync` into the app (`plugin:enable`,
+  `plugin:reload`, the `--restore` reload) and fail on it: an unchecked reload
+  plus `print(stdout || "reloaded")` turns empty output into a success line,
+  the command exits 0, and the next test run inspects the previous bundle still
+  held in memory. The message names the step, says the files were already copied
+  and nothing was rolled back, and the exit code is non-zero.
+- **A label-driven gate needs `labeled` and `unlabeled` in its trigger.** The
+  waiver is a label, and GitHub's default `pull_request` activity types
+  (`opened`, `synchronize`, `reopened`) fire on pushed commits only, so adding a
+  waiver leaves the red run red and removing one leaves the waived green. Keep
+  the three and list both label types; assert the list in the selftest so a
+  template edit cannot drop them.
 - A build script that watches never returns: `esbuild.context()` plus
   `context.watch()` blocks the runner forever. Prefer a one-shot script
   (`build:beta`, `build:main`), and detect by preference order rather than by

@@ -77,13 +77,24 @@ its own "approved" line proves nothing.
 
 ## The preview's limits
 
-Pull request artifacts are in public preview on GitHub.com: the feature is
-enabled per user under Feature preview, and it can change. Publishing needs the
-REST API, the `gh-pr-artifact` extension, GitHub MCP Server 2.3.0 or later, or a
-workflow. GitHub's reference documents no size or retention limit; do not assume
-one. Issue artifacts exist in the web interface, but the CLI this harness drives
-(`gh` 2.101.0) has no `issue artifact` subcommand, so an issue record is posted
-as a comment.
+Pull request and issue artifacts are in public preview on GitHub.com: the features are
+enabled per user under Feature preview, and they can change. Publishing a PR
+artifact needs the REST API, the `gh-pr-artifact` extension, GitHub MCP Server
+2.3.0 or later, or a workflow. GitHub's reference documents no size or retention
+limit; do not assume one.
+
+Issue artifacts use a separate command: `gh` 2.108 and later ships `gh issue
+artifact create|edit|list|view|delete`, in the same preview. The harness probes
+that command when it records: with `records: artifacts`, `--issue` publishes an
+artifact, and without it the record falls back to the marked comment and says
+which gh it needed.
+
+Issue artifacts are addressed by number because names are not unique on an
+issue, so the harness reads `gh issue artifact list <issue> --json number,name`,
+finds the record by exact name, and edits that number; no match means create.
+A second artifact with the same name fails the record. `--commit` is refused on
+an issue target: issue artifacts have an edit history, not a commit pin, so a
+verification record still belongs on the pull request.
 
 Artifacts are not cloned, grepped or diffed with the repository, and they
 disappear from view if the preview is withdrawn. That is acceptable for one

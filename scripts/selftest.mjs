@@ -1358,6 +1358,7 @@ const comments = process.env.FAKE_COMMENT_ID
 ? [{ id: Number(process.env.FAKE_COMMENT_ID), body: "<!-- odh-record spec -->\\nold spec" }]
 : [];
 if (args[0] === "repo") { process.stdout.write("owner/sample-plugin\\n"); process.exit(0); }
+if (args[0] === "issue" && args[1] === "artifact") { process.exit(1); }
 if (args[0] === "api" && args[1] && args[1].startsWith("repos/")) { process.stdout.write(JSON.stringify(comments)); process.exit(0); }
 process.exit(0);
 `,
@@ -1399,9 +1400,129 @@ await test("record refuses to invent a body or a target", async () => {
 	const badKind = run(["record", "notes", "--body-file", "x.md", "--root", dir]);
 	equal(badKind.code, 2, "an unknown record kind must be a usage error");
 	await writeFile(path.join(dir, "spec.md"), "# Spec\n");
-	const dry = run(["record", "spec", "--issue", "5", "--body-file", "spec.md", "--dry-run", "--root", dir]);
-	equal(dry.code, 0, `dry run failed:\n${dry.stderr}`);
+	const oldBin = path.join(workdir, "fake-gh-old");
+	await mkdir(oldBin, { recursive: true });
+	await writeFile(path.join(oldBin, "gh"), `#!${process.execPath}\nif (process.argv[2] === "issue" && process.argv[3] === "artifact") process.exit(1);\nprocess.exit(0);\n`);
+	await import("node:fs/promises").then(({ chmod }) => chmod(path.join(oldBin, "gh"), 0o755));
+	const dry = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "5", "--body-file", "spec.md", "--dry-run", "--root", dir], {
+		encoding: "utf8",
+		env: { ...process.env, PATH: `${oldBin}:${process.env.PATH}` },
+	});
+	equal(dry.status, 0, `dry run failed:\n${dry.stderr}`);
 	assert(dry.stdout.includes("gh issue comment 5"), `dry run must name the command:\n${dry.stdout}`);
+	await rm(dir, { recursive: true, force: true });
+});
+
+// A fake gh that models a gh with issue artifacts (2.108+) or an older one.
+// Artifacts live in a JSON state file, so create, edit and list agree.
+async function fakeArtifactGh(key, { issueCapable = true } = {}) {
+	const bin = path.join(workdir, `fake-gh-${key}`);
+	const log = path.join(workdir, `fake-gh-${key}.log`);
+	const state = path.join(workdir, `fake-gh-${key}.json`);
+	await mkdir(bin, { recursive: true });
+	await writeFile(state, "[]");
+	const script = [
+		`#!${process.execPath}`,
+		"const fs = require(\"node:fs\");",
+		"const args = process.argv.slice(2);",
+		`fs.appendFileSync(${JSON.stringify(log)}, args.join(" ") + "\\n");`,
+		`const read = () => { try { return JSON.parse(fs.readFileSync(${JSON.stringify(state)}, "utf8")); } catch { return []; } };`,
+		"const write = (items) => fs.writeFileSync(" + JSON.stringify(state) + ", JSON.stringify(items));",
+		"if (args[0] === \"extension\") process.exit(1);",
+		"if (args[0] === \"repo\") { process.stdout.write(\"owner/sample-plugin\\n\"); process.exit(0); }",
+		"if (args[0] === \"issue\" && args[1] === \"artifact\") {",
+		`\tif (!${JSON.stringify(issueCapable)}) { process.stderr.write("unknown command\\n"); process.exit(1); }`,
+		"\tif (args[2] === \"--help\") { process.stdout.write(\"Issue artifacts are in preview\\n\"); process.exit(0); }",
+		"\tif (args[2] === \"list\") { process.stdout.write(JSON.stringify(read())); process.exit(0); }",
+		"\tif (args[2] === \"create\") {",
+		"\t\tconst items = read();",
+		"\t\tconst next = items.length ? Math.max(...items.map((i) => i.number)) + 1 : 1;",
+		"\t\titems.push({ number: next, name: args[args.indexOf(\"--name\") + 1] });",
+		"\t\twrite(items); process.exit(0);",
+		"\t}",
+		"\tif (args[2] === \"edit\") process.exit(0);",
+		"}",
+		"if (args[0] === \"api\" && args[1] && args[1].startsWith(\"repos/\")) { process.stdout.write(\"[]\"); process.exit(0); }",
+		"process.exit(0);",
+	].join("\n");
+	await writeFile(path.join(bin, "gh"), script);
+	await import("node:fs/promises").then(({ chmod }) => chmod(path.join(bin, "gh"), 0o755));
+	return { bin, log, state, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } };
+}
+
+await test("an issue record is published as an artifact when gh supports it", async () => {
+	const dir = await makeRepo("records-issue-create", workdir);
+	const fake = await fakeArtifactGh("issue-create");
+	await writeFile(path.join(dir, "spec.md"), "# Spec\n");
+	const out = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "268", "--body-file", "spec.md", "--root", dir], {
+		encoding: "utf8",
+		env: fake.env,
+	});
+	equal(out.status, 0, `record failed\n${out.stdout}\n${out.stderr}`);
+	const calls = await readFile(fake.log, "utf8");
+	assert(/issue artifact create 268 --name spec --body-file spec.md/.test(calls), `no issue artifact was created:\n${calls}`);
+	assert(!/\bcomment\b/.test(calls), `an issue record must not post a comment when gh can publish an artifact:\n${calls}`);
+	assert(/published spec as artifact "spec" on issue 268/.test(out.stdout), `the report must name the artifact:\n${out.stdout}`);
+	equal(JSON.parse(await readFile(fake.state, "utf8")).length, 1, "exactly one artifact must exist");
+	await rm(dir, { recursive: true, force: true });
+});
+
+await test("a second issue record edits artifact 1 instead of creating another", async () => {
+	const dir = await makeRepo("records-issue-edit", workdir);
+	const fake = await fakeArtifactGh("issue-edit");
+	await writeFile(fake.state, JSON.stringify([{ number: 1, name: "spec" }]));
+	await writeFile(path.join(dir, "spec.md"), "# Spec v2\n");
+	const out = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "268", "--body-file", "spec.md", "--root", dir], {
+		encoding: "utf8",
+		env: fake.env,
+	});
+	equal(out.status, 0, `second record failed\n${out.stdout}\n${out.stderr}`);
+	const calls = await readFile(fake.log, "utf8");
+	assert(/issue artifact edit 268 1 --body-file spec.md/.test(calls), `the existing artifact was not edited by number:\n${calls}`);
+	assert(!/issue artifact create/.test(calls), `a second copy was created:\n${calls}`);
+	assert(/updated spec as artifact "spec" on issue 268/.test(out.stdout), `the report must say updated:\n${out.stdout}`);
+	await rm(dir, { recursive: true, force: true });
+});
+
+await test("an old gh without issue artifacts keeps the comment route", async () => {
+	const dir = await makeRepo("records-issue-old", workdir);
+	const fake = await fakeArtifactGh("issue-old", { issueCapable: false });
+	await writeFile(path.join(dir, "spec.md"), "# Spec\n");
+	const out = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "268", "--body-file", "spec.md", "--root", dir], {
+		encoding: "utf8",
+		env: fake.env,
+	});
+	equal(out.status, 0, `fallback record failed\n${out.stdout}\n${out.stderr}`);
+	const calls = await readFile(fake.log, "utf8");
+	assert(/issue comment 268/.test(calls), `the fallback must post a marked comment:\n${calls}`);
+	assert(/this gh cannot publish issue artifacts/.test(out.stdout), `the fallback must name the reason:\n${out.stdout}`);
+	await rm(dir, { recursive: true, force: true });
+});
+
+await test("--commit is refused on an issue record", async () => {
+	const dir = await makeRepo("records-issue-commit", workdir);
+	const fake = await fakeArtifactGh("issue-commit");
+	await writeFile(path.join(dir, "spec.md"), "# Spec\n");
+	const out = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "268", "--body-file", "spec.md", "--commit", "0123456789abcdef0123456789abcdef01234567", "--root", dir], {
+		encoding: "utf8",
+		env: fake.env,
+	});
+	equal(out.status, 2, `--commit on an issue must be a usage error\n${out.stdout}\n${out.stderr}`);
+	assert(/not pinned to a commit/.test(out.stderr), `the refusal must say why:\n${out.stderr}`);
+	await rm(dir, { recursive: true, force: true });
+});
+
+await test("a duplicated issue artifact name is reported", async () => {
+	const dir = await makeRepo("records-issue-dup", workdir);
+	const fake = await fakeArtifactGh("issue-dup");
+	await writeFile(fake.state, JSON.stringify([{ number: 1, name: "spec" }, { number: 2, name: "spec" }]));
+	await writeFile(path.join(dir, "spec.md"), "# Spec\n");
+	const out = spawnSync(process.execPath, [path.resolve("scripts/harness.mjs"), "record", "spec", "--issue", "268", "--body-file", "spec.md", "--root", dir], {
+		encoding: "utf8",
+		env: fake.env,
+	});
+	equal(out.status, 1, `two artifacts with one name must fail the record\n${out.stdout}\n${out.stderr}`);
+	assert(/holds 2 artifacts named "spec"/.test(out.stderr), `the duplicate must be named:\n${out.stderr}`);
 	await rm(dir, { recursive: true, force: true });
 });
 
